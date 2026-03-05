@@ -1,14 +1,12 @@
 import "./scripts/load-env.js";
 import type { ExpoConfig } from "expo/config";
 
-const APP_NAME   = "StudyHub";
-const APP_SLUG   = "study-app-mobile";
-const BUNDLE_ID  = "com.studyhub.app";
-const SCHEME     = "studyhub";
+const APP_NAME  = "StudyHub";
+const APP_SLUG  = "study-app-mobile";
+const BUNDLE_ID = "com.studyhub.app";
+const SCHEME    = "studyhub";
 
 const GOOGLE_WEB_CLIENT_ID = "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com";
-
-const ADMOB_APP_ID = "ca-app-pub-4789404978855999~2610936876";
 
 const config: ExpoConfig = {
   name: APP_NAME,
@@ -25,6 +23,7 @@ const config: ExpoConfig = {
     bundleIdentifier: BUNDLE_ID,
     infoPlist: {
       ITSAppUsesNonExemptEncryption: false,
+      GADApplicationIdentifier: "ca-app-pub-4789404978855999~2610936876",
     },
     googleServicesFile: "./GoogleService-Info.plist",
   },
@@ -62,15 +61,9 @@ const config: ExpoConfig = {
   },
 
   plugins: [
+    "./plugins/admob-plugin",
     "expo-router",
     "expo-web-browser",
-    [
-      "react-native-google-mobile-ads",
-      {
-        androidAppId: "ca-app-pub-4789404978855999~2610936876",
-        iosAppId: "ca-app-pub-4789404978855999~2610936876",
-      },
-    ],
     [
       "@react-native-google-signin/google-signin",
       {
@@ -103,6 +96,7 @@ const config: ExpoConfig = {
           minSdkVersion: 24,
           targetSdkVersion: 34,
           compileSdkVersion: 34,
+          extraMavenRepos: ["https://dl.google.com/dl/android/maven2/"],
         },
         ios: {
           deploymentTarget: "15.1",
