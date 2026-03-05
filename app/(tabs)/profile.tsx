@@ -14,7 +14,7 @@ import {
   getUserCoins, getCoinTransactions, awardCoins,
   type UserProfile, type Notification
 } from "@/lib/firestore-service";
-import { showRewardedAd, DOWNLOAD_COSTS, DEFAULT_DOWNLOAD_COST } from "@/lib/admob";
+import { showRewardedAd } from "@/lib/admob";
 
 const CLOUDINARY_URL = "https://api.cloudinary.com/v1_1/dgn71auou/image/upload";
 const CLOUDINARY_PRESET = "studyhub_unsigned";
@@ -85,7 +85,7 @@ export default function ProfileScreen() {
   const handlePhotoUpload = async () => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) { Alert.alert("Permission needed", "Allow photo access to upload a profile picture."); return; }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, allowsEditing: true, aspect: [1, 1], quality: 0.8 });
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1], quality: 0.8 });
     if (result.canceled || !result.assets?.[0]) return;
     setUploadingPhoto(true);
     try {
@@ -118,7 +118,11 @@ export default function ProfileScreen() {
     }
     setWatchingAd(true);
     try {
-      const earned = await showRewardedAd();
+      // Timeout safety — never load forever
+      const earned = await Promise.race([
+        showRewardedAd(),
+        new Promise<number>(resolve => setTimeout(() => resolve(0), 8000))
+      ]);
       if (earned > 0) {
         const today = new Date().toDateString();
         await awardCoins(user.uid, earned, `watch_ad_${today}_${Date.now()}`);

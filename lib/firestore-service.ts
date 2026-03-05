@@ -151,10 +151,10 @@ export async function createNotification(data: Omit<Notification, "id" | "create
 }
 
 export function subscribeToNotifications(uid: string, callback: (notifs: Notification[]) => void) {
+  // Single where clause avoids composite index requirement
   const q = query(
     collection(db, "notifications"),
     where("uid", "==", uid),
-    where("read", "==", false),
     limit(50)
   );
   return onSnapshot(q, (snap) => {
@@ -162,7 +162,7 @@ export function subscribeToNotifications(uid: string, callback: (notifs: Notific
       .map((d) => ({ id: d.id, ...d.data() } as Notification))
       .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
     callback(notifs);
-  }, (_) => {});
+  }, (_) => { callback([]); });
 }
 
 export async function markNotificationRead(notifId: string) {
@@ -484,4 +484,121 @@ export async function initUserCoins(uid: string) {
       await updateDoc(doc(db, "users", uid), { coins: 10 });
     }
   } catch (_) {}
+}
+
+// ─── Streak System ────────────────────────────────────────────────────────────
+
+export async function updateLoginStreak(uid: string): Promise<{ streak: number; bonusCoins: number }> {
+  try {
+    const userRef = doc(db, "users", uid);
+    const snap    = await getDoc(userRef);
+    if (!snap.exists()) return { streak: 0, bonusCoins: 0 };
+
+    const data      = snap.data();
+    const today     = new Date().toDateString();
+    const lastLogin = data.lastLoginDate || "";
+    const yesterday = new Date(Date.now() - 86400000).toDateString();
+
+    let streak    = data.loginStreak || 0;
+    let bonusCoins = 0;
+
+    if (lastLogin === today) return { streak, bonusCoins: 0 };
+    if (lastLogin === yesterday) {
+      streak += 1;
+    } else {
+      streak = 1;
+    }
+
+    // Bonus coins every 7 days
+    if (streak % 7 === 0) {
+      bonusCoins = 5;
+      await awardCoins(uid, bonusCoins, `streak_${streak}`);
+    }
+
+    await updateDoc(userRef, { loginStreak: streak, lastLoginDate: today });
+    return { streak, bonusCoins };
+  } catch (_) { return { streak: 0, bonusCoins: 0 }; }
+}
+
+// ─── Leaderboard ─────────────────────────────────────────────────────────────
+
+export async function getLeaderboard(): Promise<UserProfile[]> {
+  try {
+    const q    = query(collection(db, "users"), limit(10));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map(d => ({ id: d.id, ...d.data() } as any))
+      .sort((a: any, b: any) => (b.documentsUploaded || 0) - (a.documentsUploaded || 0))
+      .slice(0, 10);
+  } catch (_) { return []; }
+}
+
+// ─── Report Document ──────────────────────────────────────────────────────────
+
+export async function reportDocument(docId: string, uid: string, reason: string) {
+  try {
+    await addDoc(collection(db, "reports"), {
+      docId, reportedBy: uid, reason,
+      createdAt: serverTimestamp(), status: "pending",
+    });
+  } catch (_) {}
+}
+
+// ─── Trending Documents ───────────────────────────────────────────────────────
+
+export async function getTrendingDocuments(): Promise<Document[]> {
+  try {
+    const q    = query(collection(db, "documents"), limit(50));
+    const snap = await getDocs(q);
+    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return snap.docs
+      .map(d => ({ id: d.id, ...d.data() } as any))
+      .filter((d: any) => d.createdAt?.toMillis?.() > weekAgo || (d.downloads || 0) > 0)
+      .sort((a: any, b: any) => (b.downloads || 0) - (a.downloads || 0))
+      .slice(0, 10);
+  } catch (_) { return []; }
+}
+
+// ─── Subject Collections ──────────────────────────────────────────────────────
+
+export async function getDocumentsBySubject(subject: string): Promise<Document[]> {
+  try {
+    const q    = query(collection(db, "documents"), where("subject", "==", subject), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as any));
+  } catch (_) { return []; }
+}
+
+// ─── Group Announcements ──────────────────────────────────────────────────────
+
+export async function pinGroupAnnouncement(groupId: string, message: string, uid: string) {
+  try {
+    await updateDoc(doc(db, "groups", groupId), {
+      pinnedAnnouncement: message,
+      pinnedBy: uid,
+      pinnedAt: serverTimestamp(),
+    });
+  } catch (_) {}
+}
+
+// ─── Scheduled Study Sessions ─────────────────────────────────────────────────
+
+export async function scheduleStudySession(groupId: string, data: {
+  title: string; scheduledAt: Date; description: string; createdBy: string;
+}) {
+  try {
+    await addDoc(collection(db, `groups/${groupId}/sessions`), {
+      ...data, scheduledAt: Timestamp.fromDate(data.scheduledAt), createdAt: serverTimestamp(),
+    });
+  } catch (_) {}
+}
+
+export async function getStudySessions(groupId: string) {
+  try {
+    const q    = query(collection(db, `groups/${groupId}/sessions`), limit(10));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a: any, b: any) => (a.scheduledAt?.toMillis?.() || 0) - (b.scheduledAt?.toMillis?.() || 0));
+  } catch (_) { return []; }
 }

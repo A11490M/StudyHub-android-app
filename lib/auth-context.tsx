@@ -4,7 +4,6 @@ import {
   signOut as firebaseSignOut,
   onAuthStateChanged,
   GoogleAuthProvider,
-  signInWithPopup,
   signInWithCredential,
   User,
 } from "firebase/auth";
@@ -13,9 +12,6 @@ import { auth, db } from "./firebase";
 import { initUserCoins } from "./firestore-service";
 import { Platform } from "react-native";
 
-// ─── YOUR GOOGLE WEB CLIENT ID ────────────────────────────────────────────────
-// Get from console.cloud.google.com → studyhub-v1 → APIs & Services → Credentials
-// Copy "Web client (auto created by Google Service)" → Client ID
 const GOOGLE_WEB_CLIENT_ID = "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com";
 
 interface AuthContextType {
@@ -30,10 +26,20 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+// Safe check if GoogleSignin native module is available
+function isGoogleSigninAvailable(): boolean {
+  try {
+    const mod = require("@react-native-google-signin/google-signin");
+    return !!(mod && mod.GoogleSignin);
+  } catch {
+    return false;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser]       = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError]     = useState<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -47,9 +53,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const ensureUserProfile = async (firebaseUser: User) => {
     try {
       const userRef = doc(db, "users", firebaseUser.uid);
-      const snap = await getDoc(userRef);
+      const snap    = await getDoc(userRef);
       if (!snap.exists()) {
-        // Give 10 welcome coins to new users
         await setDoc(userRef, {
           uid: firebaseUser.uid,
           displayName: firebaseUser.displayName || "Student",
@@ -58,8 +63,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           isAnonymous: firebaseUser.isAnonymous,
           documentsUploaded: 0,
           groupsJoined: 0,
+          bookmarks: [],
           createdAt: serverTimestamp(),
         });
+        await initUserCoins(firebaseUser.uid);
       }
     } catch (err) {
       console.error("ensureUserProfile:", err);
@@ -71,7 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     try {
       if (Platform.OS === "web") {
-        // Web: Firebase popup — works perfectly
+        const { signInWithPopup } = require("firebase/auth");
         const provider = new GoogleAuthProvider();
         provider.addScope("profile");
         provider.addScope("email");
@@ -79,8 +86,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // Native: use @react-native-google-signin — only works in EAS/production builds
-      // In Expo Go this will throw, which is caught below
+      // Check native module availability BEFORE calling anything
+      if (!isGoogleSigninAvailable()) {
+        setError("expo_go_limitation");
+        return;
+      }
+
       const { GoogleSignin, statusCodes } = require("@react-native-google-signin/google-signin");
 
       GoogleSignin.configure({
@@ -91,34 +102,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       const signInResult = await GoogleSignin.signIn();
       const idToken = signInResult?.data?.idToken ?? signInResult?.idToken;
-
       if (!idToken) throw new Error("No ID token returned from Google");
 
       const credential = GoogleAuthProvider.credential(idToken);
       await signInWithCredential(auth, credential);
 
     } catch (err: any) {
-      // Popup cancelled — not a real error
+      // User cancelled — not an error
       if (
         err?.code === "auth/popup-closed-by-user" ||
-        err?.code === "auth/cancelled-popup-request"
-      ) {
-        return;
-      }
+        err?.code === "auth/cancelled-popup-request" ||
+        err?.code === "SIGN_IN_CANCELLED" ||
+        err?.code === 12501
+      ) return;
 
-      // User cancelled Google Sign-In dialog
-      if (err?.code === "SIGN_IN_CANCELLED" || err?.code === 12501) {
-        return;
-      }
-
-      // Running in Expo Go — native module not available
+      // Module not found — Expo Go or missing native module
       if (
-        err?.message?.includes("Native module") ||
         err?.message?.includes("TurboModuleRegistry") ||
         err?.message?.includes("RNGoogleSignin") ||
-        err?.message?.includes("Cannot read property")
+        err?.message?.includes("could not be found") ||
+        err?.message?.includes("Native module") ||
+        err?.message?.includes("requireNativeComponent")
       ) {
         setError("expo_go_limitation");
+        return;
+      }
+
+      // SHA1 not added to Firebase yet
+      if (err?.code === "12500" || err?.message?.includes("DEVELOPER_ERROR")) {
+        setError("SHA1 fingerprint not added to Firebase. Go to Firebase Console → Project Settings → Your App → Add fingerprint.");
         return;
       }
 
@@ -146,8 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = async () => {
     setError(null);
     try {
-      // Also sign out from Google if signed in natively
-      if (Platform.OS !== "web") {
+      if (Platform.OS !== "web" && isGoogleSigninAvailable()) {
         try {
           const { GoogleSignin } = require("@react-native-google-signin/google-signin");
           await GoogleSignin.signOut();
@@ -172,7 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 export function useAuthContext() {
-  const context = useContext(AuthContext);
-  if (!context) throw new Error("useAuthContext must be used within AuthProvider");
-  return context;
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuthContext must be used within AuthProvider");
+  return ctx;
 }
