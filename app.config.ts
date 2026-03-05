@@ -67,8 +67,8 @@ const config: ExpoConfig = {
     [
       "react-native-google-mobile-ads",
       {
-        androidAppId: ADMOB_APP_ID,
-        iosAppId: ADMOB_APP_ID,
+        androidAppId: "ca-app-pub-4789404978855999~2610936876",
+        iosAppId: "ca-app-pub-4789404978855999~2610936876",
       },
     ],
     [
