@@ -1,12 +1,9 @@
-import "./scripts/load-env.js";
 import type { ExpoConfig } from "expo/config";
 
 const APP_NAME  = "StudyHub";
 const APP_SLUG  = "study-app-mobile";
 const BUNDLE_ID = "com.anitek.studyhub";
 const SCHEME    = "studyhub";
-
-const GOOGLE_WEB_CLIENT_ID = "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com";
 
 const config: ExpoConfig = {
   name: APP_NAME,
@@ -17,16 +14,6 @@ const config: ExpoConfig = {
   scheme: SCHEME,
   userInterfaceStyle: "dark",
   newArchEnabled: true,
-
-  ios: {
-    supportsTablet: true,
-    bundleIdentifier: BUNDLE_ID,
-    infoPlist: {
-      ITSAppUsesNonExemptEncryption: false,
-      GADApplicationIdentifier: "ca-app-pub-4789404978855999~2610936876",
-    },
-
-  },
 
   android: {
     adaptiveIcon: {
@@ -52,12 +39,6 @@ const config: ExpoConfig = {
         category: ["BROWSABLE", "DEFAULT"],
       },
     ],
-  },
-
-  web: {
-    bundler: "metro",
-    output: "static",
-    favicon: "./assets/images/favicon.png",
   },
 
   plugins: [
@@ -97,9 +78,6 @@ const config: ExpoConfig = {
           targetSdkVersion: 35,
           compileSdkVersion: 36,
           extraMavenRepos: ["https://dl.google.com/dl/android/maven2/"],
-        },
-        ios: {
-          deploymentTarget: "15.1",
         },
       },
     ],
