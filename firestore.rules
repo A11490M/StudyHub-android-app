@@ -1,0 +1,83 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Users ──────────────────────────────────────────────────────────────────
+    match /users/{uid} {
+      // Anyone logged in can read profiles (for displaying names)
+      allow read: if request.auth != null;
+      // Only the user themselves can write their own profile
+      allow write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // ── Documents ─────────────────────────────────────────────────────────────
+    match /documents/{docId} {
+      // Anyone logged in can read public documents
+      allow read: if request.auth != null && resource.data.visibility == "public";
+      // Owner can read their own private docs
+      allow read: if request.auth != null && resource.data.uploadedBy == request.auth.uid;
+      // Only non-anonymous users can create documents
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous"
+                    && request.resource.data.uploadedBy == request.auth.uid;
+      // Only the uploader can update or delete
+      allow update, delete: if request.auth != null
+                             && resource.data.uploadedBy == request.auth.uid;
+
+      // Ratings subcollection
+      match /ratings/{ratingUid} {
+        allow read: if request.auth != null;
+        // Only non-anonymous users can rate, and only their own rating
+        allow write: if request.auth != null
+                     && request.auth.token.firebase.sign_in_provider != "anonymous"
+                     && request.auth.uid == ratingUid;
+      }
+    }
+
+    // ── Groups ────────────────────────────────────────────────────────────────
+    match /groups/{groupId} {
+      // Anyone logged in can read public groups
+      allow read: if request.auth != null && resource.data.isPublic == true;
+      // Members can read their group
+      allow read: if request.auth != null
+                  && request.auth.uid in resource.data.members;
+      // Only non-anonymous users can create groups
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous"
+                    && request.resource.data.createdBy == request.auth.uid;
+      // Members can update (join/leave/chat updates)
+      allow update: if request.auth != null
+                    && (request.auth.uid in resource.data.members
+                        || resource.data.createdBy == request.auth.uid);
+      // Only creator can delete
+      allow delete: if request.auth != null
+                    && resource.data.createdBy == request.auth.uid;
+    }
+
+    // ── Messages ──────────────────────────────────────────────────────────────
+    match /messages/{msgId} {
+      // Only group members can read messages
+      allow read: if request.auth != null && (
+        exists(/databases/$(database)/documents/groups/$(resource.data.groupId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.members
+      );
+      // Only non-anonymous members can send messages
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous"
+                    && request.resource.data.senderId == request.auth.uid
+                    && exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
+                    && request.auth.uid in get(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.members;
+      // No editing or deleting messages
+      allow update, delete: if false;
+    }
+
+    // ── Notifications ─────────────────────────────────────────────────────────
+    match /notifications/{notifId} {
+      // Users can only read their own notifications
+      allow read, update: if request.auth != null && resource.data.uid == request.auth.uid;
+      // Only server-side (via service account) or authenticated users can create
+      allow create: if request.auth != null;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+  }
+}
