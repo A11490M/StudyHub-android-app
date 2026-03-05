@@ -12,7 +12,7 @@ import {
   addBookmark, removeBookmark, getUserProfile, getUserCoins, spendCoins,
   verifyPassword, type Document
 } from "@/lib/firestore-service";
-import { showInterstitialAd, isAdMobAvailable, BannerAd, BannerAdSize, AD_UNITS } from "@/lib/admob";
+import { showInterstitialAd, getBannerAd, getBannerAdSize, AD_UNITS, DOWNLOAD_COSTS, DEFAULT_DOWNLOAD_COST } from "@/lib/admob";
 
 const CATEGORIES = ["All", "Notes", "Books", "Papers"];
 const categoryIcon = (cat: string) => ({ notes: "📝", books: "📗", papers: "📄" }[cat] || "📁");
@@ -21,7 +21,8 @@ const subjectColor = (s: string) => ({
   Biology: "#84cc16", "Computer Science": "#8b5cf6", English: "#ec4899"
 }[s] || "#6366f1");
 
-const DOWNLOAD_COST = 1; // coins per download
+// Cost depends on category - see admob.ts DOWNLOAD_COSTS
+const getCost = (cat: string) => DOWNLOAD_COSTS[cat] ?? DEFAULT_DOWNLOAD_COST;
 
 function StarRating({ value, onRate, size = 28 }: { value: number; onRate?: (s: number) => void; size?: number }) {
   return (
@@ -60,7 +61,8 @@ function DocumentPreview({ fileUrl, fileName }: { fileUrl: string; fileName: str
 
 // Banner Ad component — only renders if AdMob is available
 function AdBanner() {
-  if (!isAdMobAvailable || !BannerAd) return null;
+  const BannerAd = getBannerAd(); const BannerAdSize = getBannerAdSize();
+  if (!BannerAd) return null;
   try {
     return (
       <View style={{ alignItems: "center", backgroundColor: "#1e293b", paddingVertical: 4 }}>
@@ -156,10 +158,10 @@ export default function LibraryScreen() {
     // Check coin balance
     const coins = await getUserCoins(user.uid);
     setUserCoins(coins);
-    if (coins < DOWNLOAD_COST) {
+    if (coins < getCost(docItem.category)) {
       Alert.alert(
         "Not enough coins 🪙",
-        `You need ${DOWNLOAD_COST} coin to download.\n\nYou have ${coins} coins.\n\nEarn coins by uploading documents or buy a pack!`,
+        `You need ${getCost(docItem.category)} coins to download.\n\nYou have ${coins} coins.\n\nEarn coins by uploading documents or buy a pack!`,
         [
           { text: "Cancel", style: "cancel" },
           { text: "🪙 Get Coins", onPress: () => router.push("/coin-store") }
@@ -183,7 +185,7 @@ export default function LibraryScreen() {
     setDownloading(docItem.id);
     try {
       // Deduct coin
-      const spent = await spendCoins(user.uid, DOWNLOAD_COST, "download");
+      const spent = await spendCoins(user.uid, getCost(docItem.category), "download");
       if (!spent) {
         Alert.alert("Not enough coins 🪙", "Buy more coins to continue downloading.", [
           { text: "Get Coins", onPress: () => router.push("/coin-store") },
@@ -191,7 +193,7 @@ export default function LibraryScreen() {
         ]);
         return;
       }
-      setUserCoins((c) => Math.max(0, c - DOWNLOAD_COST));
+      setUserCoins((c) => Math.max(0, c - getCost(docItem.category)));
 
       // Show interstitial ad before opening file (revenue!)
       await showInterstitialAd();
@@ -344,7 +346,7 @@ export default function LibraryScreen() {
             {isDownloading
               ? <ActivityIndicator color="#fff" size="small" />
               : <Text style={{ fontSize: 16, fontWeight: "700", color: "#fff" }}>
-                  {selectedDoc.isPasswordProtected ? "🔐 Unlock & Download" : `⬇️  Download (${DOWNLOAD_COST} coin)`}
+                  {selectedDoc.isPasswordProtected ? "🔐 Unlock & Download" : `⬇️  Download (${getCost(selectedDoc.category)} 🪙)`}
                 </Text>
             }
           </Pressable>

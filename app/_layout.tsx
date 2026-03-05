@@ -15,6 +15,7 @@ import {
 } from "react-native-safe-area-context";
 import type { EdgeInsets, Metrics, Rect } from "react-native-safe-area-context";
 import { AuthProvider } from "@/lib/auth-context";
+import { initAdMob, loadAppOpenAd, showAppOpenAd } from "@/lib/admob";
 
 const DEFAULT_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const DEFAULT_FRAME: Rect = { x: 0, y: 0, width: 0, height: 0 };
@@ -31,6 +32,17 @@ export default function RootLayout() {
   useEffect(() => {
     if (Platform.OS !== "web") return;
     // No Manus runtime needed — safe area handled by SafeAreaProvider natively
+  }, []);
+
+  // Initialize AdMob and show app open ad on launch
+  useEffect(() => {
+    const init = async () => {
+      await initAdMob();
+      await loadAppOpenAd();
+      // Small delay so app renders first
+      setTimeout(() => showAppOpenAd(), 2000);
+    };
+    init();
   }, []);
 
   const providerInitialMetrics = useMemo(() => {
