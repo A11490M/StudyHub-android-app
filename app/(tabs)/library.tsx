@@ -316,7 +316,7 @@ export default function LibraryScreen() {
             <View style={{ backgroundColor: "#f59e0b11", borderRadius: 14, padding: 14, flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderColor: "#f59e0b33" }}>
               <Text style={{ fontSize: 24 }}>🪙</Text>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 14, fontWeight: "700", color: "#f1f5f9" }}>Download costs {DOWNLOAD_COST} coin</Text>
+                <Text style={{ fontSize: 14, fontWeight: "700", color: "#f1f5f9" }}>Download costs {getCost(selectedDoc.category)} coins</Text>
                 <Text style={{ fontSize: 12, color: "#64748b", marginTop: 2 }}>You have {userCoins} coins</Text>
               </View>
               <Pressable style={({ pressed }) => ({ backgroundColor: pressed ? "#d97706" : "#f59e0b", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6 })}
@@ -473,7 +473,7 @@ export default function LibraryScreen() {
                         </View>
                         <Text style={{ fontSize: 11, color: "#475569" }}>⭐ {item.rating?.toFixed(1) || "0.0"}</Text>
                         <Text style={{ fontSize: 11, color: "#475569" }}>↓ {item.downloads || 0}</Text>
-                        <Text style={{ fontSize: 11, color: "#f59e0b" }}>🪙 {DOWNLOAD_COST}</Text>
+                        <Text style={{ fontSize: 11, color: "#f59e0b" }}>🪙 {getCost(item.category)}</Text>
                       </View>
                     </View>
                   </View>

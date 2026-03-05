@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "947641994578-e0nnmb2ti4pu1e94ucqt3bv2384c9ee5.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.anitek.studyhub",
+            "certificate_hash": "bac55610633c41ef1e1058df45b882eae807ac6e"
+          }
+        },
+        {
           "client_id": "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com",
           "client_type": 3
         }
@@ -32,7 +40,8 @@
             }
           ]
         }
-      }
+      },
+      "admob_app_id": "ca-app-pub-4789404978855999~2610936876"
     }
   ],
   "configuration_version": "1"

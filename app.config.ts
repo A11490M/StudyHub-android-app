@@ -3,7 +3,7 @@ import type { ExpoConfig } from "expo/config";
 
 const APP_NAME  = "StudyHub";
 const APP_SLUG  = "study-app-mobile";
-const BUNDLE_ID = "com.studyhub.app";
+const BUNDLE_ID = "com.anitek.studyhub";
 const SCHEME    = "studyhub";
 
 const GOOGLE_WEB_CLIENT_ID = "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com";
@@ -25,7 +25,7 @@ const config: ExpoConfig = {
       ITSAppUsesNonExemptEncryption: false,
       GADApplicationIdentifier: "ca-app-pub-4789404978855999~2610936876",
     },
-    googleServicesFile: "./GoogleService-Info.plist",
+
   },
 
   android: {
