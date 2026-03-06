@@ -16,6 +16,16 @@ import {
 } from "@/lib/firestore-service";
 import { showRewardedAd } from "@/lib/admob";
 
+// Helper: wraps any promise with a timeout
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>(resolve => setTimeout(() => resolve(fallback), ms))
+  ]);
+}
+
+
+
 const CLOUDINARY_URL = "https://api.cloudinary.com/v1_1/dgn71auou/image/upload";
 const CLOUDINARY_PRESET = "studyhub_unsigned";
 const MAX_DAILY_WATCHES = 10;
@@ -40,22 +50,22 @@ export default function ProfileScreen() {
   const [watchingAd, setWatchingAd] = useState(false);
 
   const loadAll = useCallback(async () => {
-    if (!user) return;
+    if (!user) { setLoading(false); return; }
     try {
       const [p, c, txs] = await Promise.all([
-        getUserProfile(user.uid),
-        getUserCoins(user.uid),
-        getCoinTransactions(user.uid),
+        withTimeout(getUserProfile(user.uid), 8000, null),
+        withTimeout(getUserCoins(user.uid), 8000, 0),
+        withTimeout(getCoinTransactions(user.uid), 8000, []),
       ]);
       if (p) {
         setProfile(p);
         setEditName(p.displayName || "");
         setEditBio(p.bio || "");
       }
-      setCoins(c);
-      setTransactions(txs);
+      setCoins(c ?? 0);
+      setTransactions(txs ?? []);
       const today = new Date().toDateString();
-      const todayWatches = txs.filter((t: any) => t.reason?.startsWith(`watch_ad_${today}`)).length;
+      const todayWatches = (txs ?? []).filter((t: any) => t.reason?.startsWith(`watch_ad_${today}`)).length;
       setWatchCount(todayWatches);
     } catch (_) {}
     setLoading(false);

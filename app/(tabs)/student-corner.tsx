@@ -47,8 +47,10 @@ export default function StudentCornerScreen() {
   const refreshGroups = async () => {
     try {
       const [all, mine] = await Promise.all([
-        getAllGroups(),
-        user ? getUserGroups(user.uid) : Promise.resolve([]),
+        Promise.race([getAllGroups(), new Promise<any[]>(r => setTimeout(() => r([]), 8000))]),
+        user
+          ? Promise.race([getUserGroups(user.uid), new Promise<any[]>(r => setTimeout(() => r([]), 8000))])
+          : Promise.resolve([]),
       ]);
       setAllGroups(all);
       setMyGroups(mine);

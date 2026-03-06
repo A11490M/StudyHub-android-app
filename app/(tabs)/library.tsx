@@ -10,7 +10,7 @@ import {
   subscribeToDocuments, incrementDownloads, deleteDocument,
   formatFileSize, formatTimeAgo, rateDocument, getUserRating,
   addBookmark, removeBookmark, getUserProfile, getUserCoins, spendCoins,
-  verifyPassword, type Document
+  verifyPassword, reportDocument, type Document
 } from "@/lib/firestore-service";
 import { showInterstitialAd, getBannerAd, getBannerAdSize, AD_UNITS, DOWNLOAD_COSTS, DEFAULT_DOWNLOAD_COST } from "@/lib/admob";
 
@@ -155,8 +155,11 @@ export default function LibraryScreen() {
       return;
     }
 
-    // Check coin balance
-    const coins = await getUserCoins(user.uid);
+    // Check coin balance (with timeout)
+    const coins = await Promise.race([
+      getUserCoins(user.uid),
+      new Promise<number>(resolve => setTimeout(() => resolve(0), 6000))
+    ]);
     setUserCoins(coins);
     if (coins < getCost(docItem.category)) {
       Alert.alert(
@@ -185,7 +188,10 @@ export default function LibraryScreen() {
     setDownloading(docItem.id);
     try {
       // Deduct coin
-      const spent = await spendCoins(user.uid, getCost(docItem.category), "download");
+      const spent = await Promise.race([
+        spendCoins(user.uid, getCost(docItem.category), "download"),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 8000))
+      ]);
       if (!spent) {
         Alert.alert("Not enough coins 🪙", "Buy more coins to continue downloading.", [
           { text: "Get Coins", onPress: () => router.push("/coin-store") },
@@ -263,6 +269,31 @@ export default function LibraryScreen() {
             onPress={() => handleToggleBookmark(selectedDoc.id)} disabled={bookmarkLoading}>
             <Text style={{ fontSize: 18 }}>{isBookmarked ? "🔖" : "📑"}</Text>
           </Pressable>
+          {/* Share button */}
+          <Pressable style={({ pressed }) => ({ backgroundColor: pressed ? "#334155" : "#1e293b", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 7 })}
+            onPress={() => {
+              const deepLink = `studyhub://document/${selectedDoc.id}`;
+              const shareText = `📚 Check out "${selectedDoc.title}" on StudyHub!\n${deepLink}`;
+              import("react-native").then(({ Share }) => Share.share({ message: shareText, title: selectedDoc.title }));
+            }}>
+            <Text style={{ fontSize: 16 }}>🔗</Text>
+          </Pressable>
+
+          {/* Report button (non-owners) */}
+          {!isOwner && (
+            <Pressable style={({ pressed }) => ({ backgroundColor: pressed ? "#334155" : "#1e293b", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 7 })}
+              onPress={() => {
+                Alert.alert("Report Document", "Why are you reporting this document?", [
+                  { text: "Inappropriate content", onPress: () => { if (user) reportDocument(selectedDoc.id, user.uid, "inappropriate").then(() => Alert.alert("✅ Reported", "Thank you! We'll review this document.")); } },
+                  { text: "Wrong information",     onPress: () => { if (user) reportDocument(selectedDoc.id, user.uid, "wrong_info").then(() => Alert.alert("✅ Reported", "Thank you for the feedback!")); } },
+                  { text: "Duplicate content",     onPress: () => { if (user) reportDocument(selectedDoc.id, user.uid, "duplicate").then(() => Alert.alert("✅ Reported", "We'll look into it.")); } },
+                  { text: "Cancel", style: "cancel" },
+                ]);
+              }}>
+              <Text style={{ fontSize: 16 }}>🚩</Text>
+            </Pressable>
+          )}
+
           {isOwner && (
             <Pressable style={({ pressed }) => ({ backgroundColor: pressed ? "#450a0a" : "#7f1d1d22", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 7, borderWidth: 1, borderColor: "#7f1d1d44" })} onPress={() => handleDelete(selectedDoc)}>
               <Text style={{ color: "#ef4444", fontSize: 13, fontWeight: "700" }}>🗑</Text>

@@ -1,19 +1,85 @@
 rules_version = '2';
-
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // This rule allows anyone with your Firestore database reference to view, edit,
-    // and delete all data in your Firestore database. It is useful for getting
-    // started, but it is configured to expire after 30 days because it
-    // leaves your app open to attackers. At that time, all client
-    // requests to your Firestore database will be denied.
-    //
-    // Make sure to write security rules for your app before that time, or else
-    // all client requests to your Firestore database will be denied until you Update
-    // your rules
-    match /{document=**} {
-      allow read, write: if request.time < timestamp.date(2026, 4, 3);
+    // ── Users ──────────────────────────────────────────────────────────────────
+    match /users/{uid} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // ── Coins ─────────────────────────────────────────────────────────────────
+    match /coins/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /coin_transactions/{txId} {
+      allow read: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
+    }
+
+    // ── Documents ─────────────────────────────────────────────────────────────
+    match /documents/{docId} {
+      // Anyone logged in can read public docs
+      allow read: if request.auth != null;
+      // Only non-anonymous users can upload
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous"
+                    && request.resource.data.uploadedBy == request.auth.uid;
+      // Uploader can fully update/delete their doc
+      allow update, delete: if request.auth != null
+                             && resource.data.uploadedBy == request.auth.uid;
+      // Any logged-in user can update downloads/rating fields (increment)
+      allow update: if request.auth != null
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                       .hasOnly(["downloads", "rating", "ratingCount"]);
+
+      // Ratings subcollection
+      match /ratings/{ratingUid} {
+        allow read: if request.auth != null;
+        allow write: if request.auth != null
+                     && request.auth.token.firebase.sign_in_provider != "anonymous"
+                     && request.auth.uid == ratingUid;
+      }
+    }
+
+    // ── Reports ───────────────────────────────────────────────────────────────
+    match /reports/{reportId} {
+      allow read: if false;
+      allow create: if request.auth != null;
+    }
+
+    // ── Groups ────────────────────────────────────────────────────────────────
+    match /groups/{groupId} {
+      // Anyone logged in can read groups
+      allow read: if request.auth != null;
+      // Only non-anonymous users can create groups
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous"
+                    && request.resource.data.createdBy == request.auth.uid;
+      // Any authenticated user can update group (join/leave) - not just existing members
+      allow update: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous";
+      // Only creator can delete
+      allow delete: if request.auth != null
+                    && resource.data.createdBy == request.auth.uid;
+    }
+
+    // ── Messages ──────────────────────────────────────────────────────────────
+    match /messages/{msgId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+                    && request.auth.token.firebase.sign_in_provider != "anonymous"
+                    && request.resource.data.senderId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ── Notifications ─────────────────────────────────────────────────────────
+    match /notifications/{notifId} {
+      allow read, update: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow create: if request.auth != null;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
     }
   }
 }
