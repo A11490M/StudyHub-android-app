@@ -1,28 +1,22 @@
 import {
-  collection, addDoc, getDocs, getDoc, doc,
-  updateDoc, deleteDoc, query, where,
-  limit, Timestamp, onSnapshot, increment,
-  serverTimestamp, setDoc, arrayUnion, arrayRemove, runTransaction,
+  collection,
+  addDoc,
+  getDocs,
+  getDoc,
+  doc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  orderBy,
+  limit,
+  Timestamp,
+  QueryConstraint,
 } from "firebase/firestore";
 import { db } from "./firebase";
-import { hashPassword, verifyPassword } from "./crypto-utils";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-export interface UserProfile {
-  uid: string;
-  displayName: string;
-  email: string;
-  photoURL?: string;
-  bio?: string;
-  isAnonymous: boolean;
-  documentsUploaded: number;
-  groupsJoined: number;
-  bookmarks: string[];        // document IDs
-  pushToken?: string;
-  createdAt: Timestamp;
-}
-
+// Document types
 export interface Document {
   id: string;
   title: string;
@@ -35,11 +29,52 @@ export interface Document {
   fileName: string;
   fileSize: number;
   visibility: "public" | "private";
-  isPasswordProtected: boolean;
-  passwordHash?: string;      // SHA-256 hashed
+  password?: string;
   rating: number;
-  ratingCount: number;
   downloads: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface User {
+  id: string;
+  uid: string;
+  name: string;
+  email: string;
+  photoUrl?: string;
+  bio?: string;
+  coins: number;
+  documentsUploaded: number;
+  groupsJoined: number;
+  createdAt: Timestamp;
+}
+
+export interface Chat {
+  id: string;
+  participants: string[];
+  participantNames: string[];
+  lastMessage: string;
+  lastMessageTime: Timestamp;
+  createdAt: Timestamp;
+}
+
+export interface Message {
+  id: string;
+  chatId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  timestamp: Timestamp;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  description: string;
+  createdBy: string;
+  createdByName: string;
+  members: string[];
+  memberCount: number;
   createdAt: Timestamp;
 }
 
@@ -47,558 +82,429 @@ export interface Group {
   id: string;
   name: string;
   description: string;
-  subject: string;
+  workspaceId: string;
   createdBy: string;
   createdByName: string;
   members: string[];
-  memberNames: string[];
   memberCount: number;
-  isPublic: boolean;
-  isPasswordProtected: boolean;
-  passwordHash?: string;      // SHA-256 hashed
-  lastMessage: string;
-  lastActivity: Timestamp;
   createdAt: Timestamp;
 }
 
-export interface Message {
+export interface CoinTransaction {
   id: string;
-  groupId: string;
-  senderId: string;
-  senderName: string;
-  text: string;
-  fileUrl?: string;
-  fileName?: string;
-  type: "text" | "file";
-  timestamp: Timestamp;
+  userId: string;
+  type: "earn" | "spend";
+  amount: number;
+  reason: string;
+  createdAt: any;
 }
 
-export interface Notification {
-  id: string;
-  uid: string;
-  type: "message" | "upload" | "join";
-  title: string;
-  body: string;
-  groupId?: string;
-  docId?: string;
-  read: boolean;
-  createdAt: Timestamp;
+// ── User helpers ─────────────────────────────────────────────────────────────
+
+// Get the Firestore document ID for a user by their uid field
+async function getUserDocId(userId: string): Promise<string | null> {
+  const q = query(collection(db, "users"), where("uid", "==", userId));
+  const snap = await getDocs(q);
+  if (!snap.empty) return snap.docs[0].id;
+  return null;
 }
 
-// ─── Password Helpers ─────────────────────────────────────────────────────────
-
-export { hashPassword, verifyPassword };
-
-// ─── User Operations ──────────────────────────────────────────────────────────
-
-export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+export async function createUserProfile(
+  userId: string,
+  userData: { name: string; email: string; photoUrl?: string }
+) {
   try {
-    const snap = await getDoc(doc(db, "users", uid));
-    if (snap.exists()) return { uid: snap.id, ...snap.data() } as UserProfile;
-    return null;
-  } catch (_) { return null; }
-}
-
-export async function updateUserProfile(uid: string, data: Partial<UserProfile>) {
-  await updateDoc(doc(db, "users", uid), data);
-}
-
-export async function updateProfilePhoto(uid: string, photoURL: string) {
-  await updateDoc(doc(db, "users", uid), { photoURL });
-}
-
-export async function savePushToken(uid: string, token: string) {
-  try { await updateDoc(doc(db, "users", uid), { pushToken: token }); } catch (_) {}
-}
-
-// ─── Bookmark Operations ──────────────────────────────────────────────────────
-
-export async function addBookmark(uid: string, docId: string) {
-  await updateDoc(doc(db, "users", uid), { bookmarks: arrayUnion(docId) });
-}
-
-export async function removeBookmark(uid: string, docId: string) {
-  await updateDoc(doc(db, "users", uid), { bookmarks: arrayRemove(docId) });
-}
-
-export async function getBookmarkedDocuments(uid: string): Promise<Document[]> {
-  try {
-    const profile = await getUserProfile(uid);
-    if (!profile?.bookmarks?.length) return [];
-    // Fetch in batches of 10 (Firestore 'in' limit)
-    const bookmarkIds = profile.bookmarks.slice(0, 30);
-    const results: Document[] = [];
-    for (let i = 0; i < bookmarkIds.length; i += 10) {
-      const batch = bookmarkIds.slice(i, i + 10);
-      const q = query(collection(db, "documents"), where("__name__", "in", batch));
-      const snap = await getDocs(q);
-      snap.docs.forEach((d) => results.push({ id: d.id, ...d.data() } as Document));
-    }
-    return results.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  } catch (_) { return []; }
-}
-
-// ─── Notification Operations ──────────────────────────────────────────────────
-
-export async function createNotification(data: Omit<Notification, "id" | "createdAt">) {
-  try {
-    await addDoc(collection(db, "notifications"), {
-      ...data,
-      read: false,
-      createdAt: serverTimestamp(),
+    // Use setDoc with the uid as document ID so updateUserCoins can find it easily
+    await setDoc(doc(db, "users", userId), {
+      uid: userId,
+      ...userData,
+      coins: 10, // Starting coins
+      documentsUploaded: 0,
+      groupsJoined: 0,
+      createdAt: Timestamp.now(),
     });
-  } catch (_) {}
-}
-
-export function subscribeToNotifications(uid: string, callback: (notifs: Notification[]) => void) {
-  // Single where clause avoids composite index requirement
-  const q = query(
-    collection(db, "notifications"),
-    where("uid", "==", uid),
-    limit(50)
-  );
-  return onSnapshot(q, (snap) => {
-    const notifs = snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Notification))
-      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-    callback(notifs);
-  }, (_) => { callback([]); });
-}
-
-export async function markNotificationRead(notifId: string) {
-  try { await updateDoc(doc(db, "notifications", notifId), { read: true }); } catch (_) {}
-}
-
-export async function markAllNotificationsRead(uid: string) {
-  try {
-    const q = query(collection(db, "notifications"), where("uid", "==", uid), where("read", "==", false));
-    const snap = await getDocs(q);
-    await Promise.all(snap.docs.map((d) => updateDoc(d.ref, { read: true })));
-  } catch (_) {}
-}
-
-// ─── Document Operations ──────────────────────────────────────────────────────
-
-export async function createDocument(data: Omit<Document, "id" | "createdAt">) {
-  try {
-    const ref = await addDoc(collection(db, "documents"), {
-      ...data,
-      createdAt: serverTimestamp(),
-    });
-    try {
-      await updateDoc(doc(db, "users", data.uploadedBy), { documentsUploaded: increment(1) });
-    } catch (_) {}
-    return ref.id;
-  } catch (err) {
-    console.error("createDocument error:", err);
-    throw err;
+  } catch (error) {
+    console.error("Error creating user profile:", error);
+    throw error;
   }
 }
 
-export async function deleteDocument(docId: string, uid: string) {
-  const ref = doc(db, "documents", docId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error("Document not found");
-  if (snap.data().uploadedBy !== uid) throw new Error("Not authorized");
-  await deleteDoc(ref);
-  try { await updateDoc(doc(db, "users", uid), { documentsUploaded: increment(-1) }); } catch (_) {}
-}
-
-export function subscribeToDocuments(callback: (docs: Document[]) => void) {
-  const q = query(collection(db, "documents"), where("visibility", "==", "public"), limit(100));
-  return onSnapshot(q, (snap) => {
-    const docs = snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Document))
-      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-    callback(docs);
-  }, (err) => console.error("subscribeToDocuments:", err));
-}
-
-export async function getPublicDocuments(): Promise<Document[]> {
+export async function getUserProfile(userId: string): Promise<User | null> {
   try {
-    const q = query(collection(db, "documents"), where("visibility", "==", "public"), limit(100));
+    // First try direct doc lookup (new format)
+    const directSnap = await getDoc(doc(db, "users", userId));
+    if (directSnap.exists()) {
+      return { id: directSnap.id, ...directSnap.data() } as User;
+    }
+    // Fallback: query by uid field (old format)
+    const q = query(collection(db, "users"), where("uid", "==", userId));
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Document))
-      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  } catch (_) { return []; }
+    if (!snap.empty) {
+      return { id: snap.docs[0].id, ...snap.docs[0].data() } as User;
+    }
+    return null;
+  } catch (error) {
+    console.error("Error fetching user profile:", error);
+    throw error;
+  }
 }
 
-export async function getUserDocuments(uid: string): Promise<Document[]> {
+export async function ensureUserProfile(
+  userId: string,
+  displayName: string,
+  email: string,
+  photoUrl?: string
+): Promise<User> {
+  const existing = await getUserProfile(userId);
+  if (existing) return existing;
+  await createUserProfile(userId, { name: displayName, email, photoUrl });
+  return (await getUserProfile(userId))!;
+}
+
+export async function updateUserCoins(
+  userId: string,
+  coins: number,
+  lastDailyBonus?: string
+) {
   try {
-    const q = query(collection(db, "documents"), where("uploadedBy", "==", uid), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Document))
-      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  } catch (_) { return []; }
+    const updateData: any = { coins };
+    if (lastDailyBonus !== undefined) updateData.lastDailyBonus = lastDailyBonus;
+
+    // Try direct doc first (new format)
+    const directRef = doc(db, "users", userId);
+    const directSnap = await getDoc(directRef);
+    if (directSnap.exists()) {
+      await updateDoc(directRef, updateData);
+      return;
+    }
+
+    // Fallback: find by uid field (old format)
+    const docId = await getUserDocId(userId);
+    if (docId) {
+      await updateDoc(doc(db, "users", docId), updateData);
+    } else {
+      // Create profile with coins if missing
+      await setDoc(directRef, {
+        uid: userId,
+        name: "Student",
+        email: "",
+        coins,
+        documentsUploaded: 0,
+        groupsJoined: 0,
+        createdAt: Timestamp.now(),
+        ...updateData,
+      });
+    }
+  } catch (error) {
+    console.error("Error updating coins:", error);
+    throw error;
+  }
 }
 
-export async function incrementDownloads(docId: string) {
-  try { await updateDoc(doc(db, "documents", docId), { downloads: increment(1) }); } catch (_) {}
-}
+// ── Document operations ───────────────────────────────────────────────────────
 
-export async function rateDocument(docId: string, uid: string, stars: number) {
+export async function uploadDocument(
+  documentData: Omit<Document, "id" | "createdAt" | "updatedAt">
+) {
   try {
-    const ratingRef = doc(db, "documents", docId, "ratings", uid);
-    const existing = await getDoc(ratingRef);
+    const docRef = await addDoc(collection(db, "documents"), {
+      ...documentData,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+    return docRef.id;
+  } catch (error) {
+    console.error("Error uploading document:", error);
+    throw error;
+  }
+}
+
+export async function getDocuments(constraints: QueryConstraint[] = []) {
+  try {
+    const q = query(collection(db, "documents"), ...constraints);
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Document));
+  } catch (error) {
+    console.error("Error fetching documents:", error);
+    throw error;
+  }
+}
+
+export async function getDocumentById(docId: string) {
+  try {
     const docRef = doc(db, "documents", docId);
     const docSnap = await getDoc(docRef);
-    if (!docSnap.exists()) return;
-    const data = docSnap.data();
-    const count = data.ratingCount || 0;
-    const current = data.rating || 0;
-    if (existing.exists()) {
-      const old = existing.data().stars;
-      const newAvg = ((current * count) - old + stars) / count;
-      await updateDoc(docRef, { rating: Math.round(newAvg * 10) / 10 });
-    } else {
-      const newCount = count + 1;
-      const newAvg = ((current * count) + stars) / newCount;
-      await updateDoc(docRef, { rating: Math.round(newAvg * 10) / 10, ratingCount: newCount });
-    }
-    await setDoc(ratingRef, { stars, uid, updatedAt: serverTimestamp() });
-  } catch (err) { throw err; }
-}
-
-export async function getUserRating(docId: string, uid: string): Promise<number> {
-  try {
-    const snap = await getDoc(doc(db, "documents", docId, "ratings", uid));
-    return snap.exists() ? snap.data().stars : 0;
-  } catch (_) { return 0; }
-}
-
-// ─── Group Operations ─────────────────────────────────────────────────────────
-
-export async function createGroup(data: Omit<Group, "id" | "createdAt" | "lastActivity">): Promise<string> {
-  try {
-    const ref = await addDoc(collection(db, "groups"), {
-      ...data,
-      lastMessage: "",
-      lastActivity: serverTimestamp(),
-      createdAt: serverTimestamp(),
-    });
-    try { await updateDoc(doc(db, "users", data.createdBy), { groupsJoined: increment(1) }); } catch (_) {}
-    return ref.id;
-  } catch (err) {
-    console.error("createGroup error:", err);
-    throw err;
+    if (docSnap.exists()) return { id: docSnap.id, ...docSnap.data() } as Document;
+    return null;
+  } catch (error) {
+    console.error("Error fetching document:", error);
+    throw error;
   }
 }
 
-export async function deleteGroup(groupId: string, uid: string) {
-  const ref = doc(db, "groups", groupId);
-  const snap = await getDoc(ref);
-  if (!snap.exists()) throw new Error("Group not found");
-  if (snap.data().createdBy !== uid) throw new Error("Not authorized");
-  await deleteDoc(ref);
+export async function searchDocuments(searchTerm: string) {
   try {
-    const msgs = await getDocs(query(collection(db, "messages"), where("groupId", "==", groupId)));
-    await Promise.all(msgs.docs.map((d) => deleteDoc(d.ref)));
-  } catch (_) {}
-  try { await updateDoc(doc(db, "users", uid), { groupsJoined: increment(-1) }); } catch (_) {}
+    const q = query(
+      collection(db, "documents"),
+      where("visibility", "==", "public"),
+      orderBy("createdAt", "desc")
+    );
+    const snapshot = await getDocs(q);
+    const documents = snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Document));
+    return documents.filter(
+      (d) =>
+        d.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        d.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        d.subject.toLowerCase().includes(searchTerm.toLowerCase())
+    );
+  } catch (error) {
+    console.error("Error searching documents:", error);
+    throw error;
+  }
 }
 
-export async function getAllGroups(): Promise<Group[]> {
+export async function updateDocumentRating(docId: string, newRating: number) {
   try {
-    const q = query(collection(db, "groups"), where("isPublic", "==", true), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Group))
-      .sort((a, b) => (b.lastActivity?.toMillis?.() || 0) - (a.lastActivity?.toMillis?.() || 0));
-  } catch (_) { return []; }
-}
-
-export async function getUserGroups(uid: string): Promise<Group[]> {
-  try {
-    const q = query(collection(db, "groups"), where("members", "array-contains", uid), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Group))
-      .sort((a, b) => (b.lastActivity?.toMillis?.() || 0) - (a.lastActivity?.toMillis?.() || 0));
-  } catch (_) { return []; }
-}
-
-// Fixed: uses Firestore transaction to prevent race condition on memberCount
-export async function joinGroup(groupId: string, uid: string, displayName: string) {
-  const groupRef = doc(db, "groups", groupId);
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(groupRef);
-    if (!snap.exists()) throw new Error("Group not found");
-    const group = snap.data() as Group;
-    if (group.members?.includes(uid)) return;
-    tx.update(groupRef, {
-      members: arrayUnion(uid),
-      memberNames: arrayUnion(displayName),
-      memberCount: (group.memberCount || 0) + 1,
+    await updateDoc(doc(db, "documents", docId), {
+      rating: newRating,
+      updatedAt: Timestamp.now(),
     });
-  });
-  try { await updateDoc(doc(db, "users", uid), { groupsJoined: increment(1) }); } catch (_) {}
+  } catch (error) {
+    console.error("Error updating rating:", error);
+    throw error;
+  }
 }
 
-// Fixed: uses transaction to prevent memberCount going negative
-export async function leaveGroup(groupId: string, uid: string, displayName: string) {
-  const groupRef = doc(db, "groups", groupId);
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(groupRef);
-    if (!snap.exists()) return;
-    const group = snap.data() as Group;
-    if (!group.members?.includes(uid)) return;
-    const newCount = Math.max(0, (group.memberCount || 1) - 1);
-    tx.update(groupRef, {
-      members: arrayRemove(uid),
-      memberNames: arrayRemove(displayName),
-      memberCount: newCount,
-    });
-  });
-  try { await updateDoc(doc(db, "users", uid), { groupsJoined: increment(-1) }); } catch (_) {}
-}
-
-// ─── Message Operations ───────────────────────────────────────────────────────
-
-export async function sendMessage(groupId: string, msg: Omit<Message, "id" | "timestamp">) {
-  await addDoc(collection(db, "messages"), { ...msg, timestamp: serverTimestamp() });
-  await updateDoc(doc(db, "groups", groupId), {
-    lastMessage: msg.text || "📎 File",
-    lastActivity: serverTimestamp(),
-  });
-
-  // Notify group members (excluding sender)
+export async function incrementDocumentDownloads(docId: string) {
   try {
-    const groupSnap = await getDoc(doc(db, "groups", groupId));
-    if (groupSnap.exists()) {
-      const group = groupSnap.data() as Group;
-      const otherMembers = (group.members || []).filter((m) => m !== msg.senderId);
-      await Promise.all(
-        otherMembers.map((uid) =>
-          createNotification({
-            uid,
-            type: "message",
-            title: `${msg.senderName} in ${group.name}`,
-            body: msg.text || "Sent a file",
-            groupId,
-            read: false,
-          })
-        )
-      );
+    const docRef = doc(db, "documents", docId);
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      await updateDoc(docRef, {
+        downloads: (docSnap.data().downloads || 0) + 1,
+        updatedAt: Timestamp.now(),
+      });
     }
-  } catch (_) {}
+  } catch (error) {
+    console.error("Error incrementing downloads:", error);
+    throw error;
+  }
 }
 
-export function subscribeToMessages(groupId: string, callback: (messages: Message[]) => void) {
-  const q = query(collection(db, "messages"), where("groupId", "==", groupId), limit(200));
-  return onSnapshot(q, (snap) => {
-    const msgs = snap.docs
-      .map((d) => ({ id: d.id, ...d.data() } as Message))
-      .sort((a, b) => (a.timestamp?.toMillis?.() || 0) - (b.timestamp?.toMillis?.() || 0));
-    callback(msgs);
-  }, (err) => console.error("subscribeToMessages:", err));
-}
+// ── Chat operations ───────────────────────────────────────────────────────────
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-export const formatTimeAgo = (ts: Timestamp | null | undefined): string => {
-  if (!ts?.toDate) return "";
-  const date = ts.toDate();
-  const diff = Date.now() - date.getTime();
-  const mins = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 7) return `${days}d ago`;
-  return date.toLocaleDateString();
-};
-
-export const formatFileSize = (bytes: number): string => {
-  if (!bytes) return "0 KB";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-};
-
-export async function getDocumentById(id: string): Promise<Document | null> {
+export async function createChat(participants: string[], participantNames: string[]) {
   try {
-    const snap = await getDoc(doc(db, "documents", id));
-    if (snap.exists()) return { id: snap.id, ...snap.data() } as Document;
-    return null;
-  } catch (_) { return null; }
-}
-
-export const incrementDocumentDownloads = incrementDownloads;
-
-// ─── Coin System ──────────────────────────────────────────────────────────────
-
-export async function getUserCoins(uid: string): Promise<number> {
-  try {
-    const snap = await getDoc(doc(db, "users", uid));
-    return snap.exists() ? (snap.data().coins ?? 0) : 0;
-  } catch (_) { return 0; }
-}
-
-export async function awardCoins(uid: string, amount: number, reason: string) {
-  try {
-    await updateDoc(doc(db, "users", uid), { coins: increment(amount) });
-    await addDoc(collection(db, "coinTransactions"), {
-      uid, amount, reason, type: "credit",
-      createdAt: serverTimestamp(),
+    const chatRef = await addDoc(collection(db, "chats"), {
+      participants,
+      participantNames,
+      lastMessage: "",
+      lastMessageTime: Timestamp.now(),
+      createdAt: Timestamp.now(),
     });
-  } catch (_) {}
+    return chatRef.id;
+  } catch (error) {
+    console.error("Error creating chat:", error);
+    throw error;
+  }
 }
 
-export async function spendCoins(uid: string, amount: number, reason: string): Promise<boolean> {
+export async function getUserChats(userId: string) {
   try {
-    const snap = await getDoc(doc(db, "users", uid));
-    if (!snap.exists()) return false;
-    const current = snap.data().coins ?? 0;
-    if (current < amount) return false;
-    await updateDoc(doc(db, "users", uid), { coins: increment(-amount) });
-    await addDoc(collection(db, "coinTransactions"), {
-      uid, amount: -amount, reason, type: "debit",
-      createdAt: serverTimestamp(),
-    });
-    return true;
-  } catch (_) { return false; }
+    const q = query(
+      collection(db, "chats"),
+      where("participants", "array-contains", userId),
+      orderBy("lastMessageTime", "desc")
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Chat));
+  } catch (error) {
+    console.error("Error fetching chats:", error);
+    return [];
+  }
 }
 
-export async function getCoinTransactions(uid: string) {
+export async function sendMessage(chatId: string, message: Omit<Message, "id">) {
+  try {
+    const msgRef = await addDoc(collection(db, "messages"), {
+      ...message,
+      timestamp: Timestamp.now(),
+    });
+    await updateDoc(doc(db, "chats", chatId), {
+      lastMessage: message.text,
+      lastMessageTime: Timestamp.now(),
+    });
+    return msgRef.id;
+  } catch (error) {
+    console.error("Error sending message:", error);
+    throw error;
+  }
+}
+
+export async function getChatMessages(chatId: string) {
+  try {
+    const q = query(
+      collection(db, "messages"),
+      where("chatId", "==", chatId),
+      orderBy("timestamp", "asc")
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Message));
+  } catch (error) {
+    console.error("Error fetching messages:", error);
+    throw error;
+  }
+}
+
+// ── Workspace operations ──────────────────────────────────────────────────────
+
+export async function createWorkspace(workspaceData: Omit<Workspace, "id" | "createdAt">) {
+  try {
+    const wsRef = await addDoc(collection(db, "workspaces"), {
+      ...workspaceData,
+      createdAt: Timestamp.now(),
+    });
+    return wsRef.id;
+  } catch (error) {
+    console.error("Error creating workspace:", error);
+    throw error;
+  }
+}
+
+export async function getWorkspaces() {
+  try {
+    const q = query(collection(db, "workspaces"), orderBy("createdAt", "desc"));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace));
+  } catch (error) {
+    console.error("Error fetching workspaces:", error);
+    return [];
+  }
+}
+
+export async function getUserWorkspaces(userId: string) {
+  try {
+    const q = query(
+      collection(db, "workspaces"),
+      where("members", "array-contains", userId)
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Workspace));
+  } catch (error) {
+    console.error("Error fetching user workspaces:", error);
+    return [];
+  }
+}
+
+export async function joinWorkspace(workspaceId: string, userId: string) {
+  try {
+    const wsRef = doc(db, "workspaces", workspaceId);
+    const snap = await getDoc(wsRef);
+    if (!snap.exists()) throw new Error("Workspace not found");
+    const data = snap.data();
+    const members: string[] = data.members || [];
+    if (members.includes(userId)) return;
+    await updateDoc(wsRef, {
+      members: [...members, userId],
+      memberCount: (data.memberCount || 0) + 1,
+    });
+  } catch (error) {
+    console.error("Error joining workspace:", error);
+    throw error;
+  }
+}
+
+// ── Group operations ──────────────────────────────────────────────────────────
+
+export async function createGroup(groupData: Omit<Group, "id" | "createdAt">) {
+  try {
+    const groupRef = await addDoc(collection(db, "groups"), {
+      ...groupData,
+      createdAt: Timestamp.now(),
+    });
+    return groupRef.id;
+  } catch (error) {
+    console.error("Error creating group:", error);
+    throw error;
+  }
+}
+
+export async function getWorkspaceGroups(workspaceId: string) {
+  try {
+    const q = query(
+      collection(db, "groups"),
+      where("workspaceId", "==", workspaceId),
+      orderBy("createdAt", "desc")
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Group));
+  } catch (error) {
+    console.error("Error fetching groups:", error);
+    return [];
+  }
+}
+
+export async function getUserGroups(userId: string) {
+  try {
+    const q = query(
+      collection(db, "groups"),
+      where("members", "array-contains", userId)
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Group));
+  } catch (error) {
+    console.error("Error fetching user groups:", error);
+    return [];
+  }
+}
+
+export async function joinGroup(groupId: string, userId: string) {
+  try {
+    const groupRef = doc(db, "groups", groupId);
+    const snap = await getDoc(groupRef);
+    if (!snap.exists()) throw new Error("Group not found");
+    const data = snap.data();
+    const members: string[] = data.members || [];
+    if (members.includes(userId)) return;
+    await updateDoc(groupRef, {
+      members: [...members, userId],
+      memberCount: (data.memberCount || 0) + 1,
+    });
+  } catch (error) {
+    console.error("Error joining group:", error);
+    throw error;
+  }
+}
+
+// ── Coin transactions ─────────────────────────────────────────────────────────
+
+export async function addCoinTransaction(
+  userId: string,
+  tx: Omit<CoinTransaction, "id" | "userId" | "createdAt">
+) {
+  try {
+    await addDoc(collection(db, "coinTransactions"), {
+      ...tx,
+      userId,
+      createdAt: Timestamp.now(),
+    });
+  } catch (e) {
+    console.error("Error saving coin transaction:", e);
+  }
+}
+
+export async function getCoinTransactions(userId: string): Promise<CoinTransaction[]> {
   try {
     const q = query(
       collection(db, "coinTransactions"),
-      where("uid", "==", uid),
-      limit(20)
+      where("userId", "==", userId),
+      orderBy("createdAt", "desc"),
+      limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a: any, b: any) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  } catch (_) { return []; }
-}
-
-export async function initUserCoins(uid: string) {
-  // Give 10 free coins to new users — called on first sign up
-  try {
-    const snap = await getDoc(doc(db, "users", uid));
-    if (snap.exists() && snap.data().coins === undefined) {
-      await updateDoc(doc(db, "users", uid), { coins: 10 });
-    }
-  } catch (_) {}
-}
-
-// ─── Streak System ────────────────────────────────────────────────────────────
-
-export async function updateLoginStreak(uid: string): Promise<{ streak: number; bonusCoins: number }> {
-  try {
-    const userRef = doc(db, "users", uid);
-    const snap    = await getDoc(userRef);
-    if (!snap.exists()) return { streak: 0, bonusCoins: 0 };
-
-    const data      = snap.data();
-    const today     = new Date().toDateString();
-    const lastLogin = data.lastLoginDate || "";
-    const yesterday = new Date(Date.now() - 86400000).toDateString();
-
-    let streak    = data.loginStreak || 0;
-    let bonusCoins = 0;
-
-    if (lastLogin === today) return { streak, bonusCoins: 0 };
-    if (lastLogin === yesterday) {
-      streak += 1;
-    } else {
-      streak = 1;
-    }
-
-    // Bonus coins every 7 days
-    if (streak % 7 === 0) {
-      bonusCoins = 5;
-      await awardCoins(uid, bonusCoins, `streak_${streak}`);
-    }
-
-    await updateDoc(userRef, { loginStreak: streak, lastLoginDate: today });
-    return { streak, bonusCoins };
-  } catch (_) { return { streak: 0, bonusCoins: 0 }; }
-}
-
-// ─── Leaderboard ─────────────────────────────────────────────────────────────
-
-export async function getLeaderboard(): Promise<UserProfile[]> {
-  try {
-    const q    = query(collection(db, "users"), limit(10));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map(d => ({ id: d.id, ...d.data() } as any))
-      .sort((a: any, b: any) => (b.documentsUploaded || 0) - (a.documentsUploaded || 0))
-      .slice(0, 10);
-  } catch (_) { return []; }
-}
-
-// ─── Report Document ──────────────────────────────────────────────────────────
-
-export async function reportDocument(docId: string, uid: string, reason: string) {
-  try {
-    await addDoc(collection(db, "reports"), {
-      docId, reportedBy: uid, reason,
-      createdAt: serverTimestamp(), status: "pending",
-    });
-  } catch (_) {}
-}
-
-// ─── Trending Documents ───────────────────────────────────────────────────────
-
-export async function getTrendingDocuments(): Promise<Document[]> {
-  try {
-    const q    = query(collection(db, "documents"), limit(50));
-    const snap = await getDocs(q);
-    const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    return snap.docs
-      .map(d => ({ id: d.id, ...d.data() } as any))
-      .filter((d: any) => d.createdAt?.toMillis?.() > weekAgo || (d.downloads || 0) > 0)
-      .sort((a: any, b: any) => (b.downloads || 0) - (a.downloads || 0))
-      .slice(0, 10);
-  } catch (_) { return []; }
-}
-
-// ─── Subject Collections ──────────────────────────────────────────────────────
-
-export async function getDocumentsBySubject(subject: string): Promise<Document[]> {
-  try {
-    const q    = query(collection(db, "documents"), where("subject", "==", subject), limit(30));
-    const snap = await getDocs(q);
-    return snap.docs.map(d => ({ id: d.id, ...d.data() } as any));
-  } catch (_) { return []; }
-}
-
-// ─── Group Announcements ──────────────────────────────────────────────────────
-
-export async function pinGroupAnnouncement(groupId: string, message: string, uid: string) {
-  try {
-    await updateDoc(doc(db, "groups", groupId), {
-      pinnedAnnouncement: message,
-      pinnedBy: uid,
-      pinnedAt: serverTimestamp(),
-    });
-  } catch (_) {}
-}
-
-// ─── Scheduled Study Sessions ─────────────────────────────────────────────────
-
-export async function scheduleStudySession(groupId: string, data: {
-  title: string; scheduledAt: Date; description: string; createdBy: string;
-}) {
-  try {
-    await addDoc(collection(db, `groups/${groupId}/sessions`), {
-      ...data, scheduledAt: Timestamp.fromDate(data.scheduledAt), createdAt: serverTimestamp(),
-    });
-  } catch (_) {}
-}
-
-export async function getStudySessions(groupId: string) {
-  try {
-    const q    = query(collection(db, `groups/${groupId}/sessions`), limit(10));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .sort((a: any, b: any) => (a.scheduledAt?.toMillis?.() || 0) - (b.scheduledAt?.toMillis?.() || 0));
-  } catch (_) { return []; }
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as CoinTransaction));
+  } catch (e) {
+    console.error("Error fetching transactions:", e);
+    return [];
+  }
 }

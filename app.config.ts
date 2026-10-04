@@ -42,9 +42,15 @@ const config: ExpoConfig = {
   },
 
   plugins: [
-    "./plugins/admob-plugin",
     "expo-router",
+    "./plugins/admob-plugin",
     "expo-web-browser",
+    [
+      "react-native-google-mobile-ads",
+      {
+        androidAppId: "ca-app-pub-4789404978855999~2610936876",
+      },
+    ],
     [
       "@react-native-google-signin/google-signin",
       {

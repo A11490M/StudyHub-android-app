@@ -14,11 +14,11 @@
       },
       "oauth_client": [
         {
-          "client_id": "947641994578-dbfcabk7rvummrh1ajhtklhe7trvlnf6.apps.googleusercontent.com",
+          "client_id": "947641994578-3i6i34cp024gu00lvi3mcqcb48745ufh.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.anitek.studyhub",
-            "certificate_hash": "969f2b126662187ee236a31e8531596c3fbc3869"
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
           }
         },
         {

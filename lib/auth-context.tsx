@@ -1,18 +1,32 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  ReactNode,
+} from "react";
 import {
-  signInAnonymously,
-  signOut as firebaseSignOut,
-  onAuthStateChanged,
   GoogleAuthProvider,
   signInWithCredential,
+  signOut,
+  onAuthStateChanged,
   User,
+  signInAnonymously,
 } from "firebase/auth";
-import { doc, setDoc, getDoc, serverTimestamp } from "firebase/firestore";
-import { auth, db } from "./firebase";
-import { initUserCoins } from "./firestore-service";
-import { Platform } from "react-native";
+import { auth, isFirebaseConfigured } from "./firebase";
 
-const GOOGLE_WEB_CLIENT_ID = "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com";
+const WEB_CLIENT_ID =
+  "947641994578-u8qb4jlaa0cfnbjarl8d44784shd16d6.apps.googleusercontent.com";
+
+// Safe lazy import of Google Sign-In native module
+function getGoogleSignin() {
+  try {
+    const mod = require("@react-native-google-signin/google-signin");
+    return mod ?? null;
+  } catch {
+    return null;
+  }
+}
 
 interface AuthContextType {
   user: User | null;
@@ -24,166 +38,152 @@ interface AuthContextType {
   error: string | null;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+// Provide safe defaults so the context is never undefined
+const defaultContext: AuthContextType = {
+  user: null,
+  loading: true,
+  isAuthenticated: false,
+  signInWithGoogle: async () => {},
+  signInAsGuest: async () => {},
+  logout: async () => {},
+  error: null,
+};
 
-// Safe check if GoogleSignin native module is available
-function isGoogleSigninAvailable(): boolean {
-  try {
-    const mod = require("@react-native-google-signin/google-signin");
-    return !!(mod && mod.GoogleSignin);
-  } catch {
-    return false;
-  }
-}
+const AuthContext = createContext<AuthContextType>(defaultContext);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser]       = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError]     = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser) await ensureUserProfile(firebaseUser);
-      setUser(firebaseUser);
+    // Configure Google Sign-In on mount
+    try {
+      const gsignin = getGoogleSignin();
+      if (gsignin?.GoogleSignin) {
+        gsignin.GoogleSignin.configure({ webClientId: WEB_CLIENT_ID });
+      }
+    } catch {}
+
+    // Safety timeout — if Firebase auth state never fires, unblock the UI
+    const timeoutId = setTimeout(() => {
       setLoading(false);
-    });
-    return unsubscribe;
+    }, 6000);
+
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+        clearTimeout(timeoutId);
+        setUser(currentUser);
+        setLoading(false);
+        setError(null);
+      });
+    } catch (err) {
+      // Firebase not available — unblock immediately
+      clearTimeout(timeoutId);
+      setLoading(false);
+    }
+
+    return () => {
+      clearTimeout(timeoutId);
+      unsubscribe();
+    };
   }, []);
 
-  const ensureUserProfile = async (firebaseUser: User) => {
-    try {
-      const userRef = doc(db, "users", firebaseUser.uid);
-      const snap    = await getDoc(userRef);
-      if (!snap.exists()) {
-        await setDoc(userRef, {
-          uid: firebaseUser.uid,
-          displayName: firebaseUser.displayName || "Student",
-          email: firebaseUser.email || "",
-          photoURL: firebaseUser.photoURL || "",
-          isAnonymous: firebaseUser.isAnonymous,
-          documentsUploaded: 0,
-          groupsJoined: 0,
-          bookmarks: [],
-          createdAt: serverTimestamp(),
-        });
-        await initUserCoins(firebaseUser.uid);
-      }
-    } catch (err) {
-      console.error("ensureUserProfile:", err);
-    }
-  };
-
   const signInWithGoogle = async () => {
-    setError(null);
-    setLoading(true);
     try {
-      if (Platform.OS === "web") {
-        const { signInWithPopup } = require("firebase/auth");
-        const provider = new GoogleAuthProvider();
-        provider.addScope("profile");
-        provider.addScope("email");
-        await signInWithPopup(auth, provider);
-        return;
+      setError(null);
+
+      if (!isFirebaseConfigured()) {
+        throw new Error("Firebase is not configured.");
       }
 
-      // Check native module availability BEFORE calling anything
-      if (!isGoogleSigninAvailable()) {
-        setError("expo_go_limitation");
-        return;
+      const gsignin = getGoogleSignin();
+      if (!gsignin?.GoogleSignin) {
+        throw new Error("Google Sign-In module not available on this device.");
       }
 
-      const { GoogleSignin, statusCodes } = require("@react-native-google-signin/google-signin");
-
-      GoogleSignin.configure({
-        webClientId: GOOGLE_WEB_CLIENT_ID,
-        offlineAccess: false,
-      });
+      const { GoogleSignin, statusCodes } = gsignin;
 
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
-      const signInResult = await GoogleSignin.signIn();
-      const idToken = signInResult?.data?.idToken ?? signInResult?.idToken;
-      if (!idToken) throw new Error("No ID token returned from Google");
+      const userInfo = await GoogleSignin.signIn();
+
+      // Handle both old and new SDK response shapes
+      const idToken =
+        userInfo?.data?.idToken ??
+        userInfo?.idToken ??
+        null;
+
+      if (!idToken) throw new Error("No ID token received from Google.");
 
       const credential = GoogleAuthProvider.credential(idToken);
-      await signInWithCredential(auth, credential);
-
+      const result = await signInWithCredential(auth, credential);
+      setUser(result.user);
     } catch (err: any) {
-      // User cancelled — not an error
-      if (
-        err?.code === "auth/popup-closed-by-user" ||
-        err?.code === "auth/cancelled-popup-request" ||
-        err?.code === "SIGN_IN_CANCELLED" ||
-        err?.code === 12501
-      ) return;
-
-      // Module not found — Expo Go or missing native module
-      if (
-        err?.message?.includes("TurboModuleRegistry") ||
-        err?.message?.includes("RNGoogleSignin") ||
-        err?.message?.includes("could not be found") ||
-        err?.message?.includes("Native module") ||
-        err?.message?.includes("requireNativeComponent")
-      ) {
-        setError("expo_go_limitation");
-        return;
-      }
-
-      // SHA1 not added to Firebase yet
-      if (err?.code === "12500" || err?.message?.includes("DEVELOPER_ERROR")) {
-        setError("SHA1 fingerprint not added to Firebase. Go to Firebase Console → Project Settings → Your App → Add fingerprint.");
-        return;
-      }
-
-      console.error("Google Sign-In error:", err);
-      setError(err?.message || "Google Sign-In failed");
-    } finally {
-      setLoading(false);
+      try {
+        const gsignin = getGoogleSignin();
+        const statusCodes = gsignin?.statusCodes;
+        if (statusCodes && err?.code === statusCodes.SIGN_IN_CANCELLED) {
+          return; // User cancelled — not an error
+        }
+      } catch {}
+      const msg = err instanceof Error ? err.message : "Google Sign-In failed";
+      setError(msg);
+      throw err;
     }
   };
 
   const signInAsGuest = async () => {
-    setError(null);
-    setLoading(true);
     try {
+      setError(null);
+      if (!isFirebaseConfigured()) {
+        throw new Error("Firebase not configured. Cannot sign in as guest.");
+      }
       const result = await signInAnonymously(auth);
-      await ensureUserProfile(result.user);
-    } catch (err: any) {
-      setError(err?.message || "Guest sign-in failed");
+      setUser(result.user);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Guest sign-in failed";
+      setError(msg);
       throw err;
-    } finally {
-      setLoading(false);
     }
   };
 
   const logout = async () => {
-    setError(null);
     try {
-      if (Platform.OS !== "web" && isGoogleSigninAvailable()) {
-        try {
-          const { GoogleSignin } = require("@react-native-google-signin/google-signin");
-          await GoogleSignin.signOut();
-        } catch (_) {}
-      }
-      await firebaseSignOut(auth);
-    } catch (err: any) {
-      setError(err?.message || "Logout failed");
+      setError(null);
+      try {
+        const gsignin = getGoogleSignin();
+        if (gsignin?.GoogleSignin) {
+          await gsignin.GoogleSignin.signOut();
+        }
+      } catch {}
+      await signOut(auth);
+      setUser(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Logout failed";
+      setError(msg);
       throw err;
     }
   };
 
   return (
-    <AuthContext.Provider value={{
-      user, loading,
-      isAuthenticated: !!user,
-      signInWithGoogle, signInAsGuest, logout, error,
-    }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        isAuthenticated: !!user,
+        signInWithGoogle,
+        signInAsGuest,
+        logout,
+        error,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
 }
 
-export function useAuthContext() {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error("useAuthContext must be used within AuthProvider");
-  return ctx;
+// No longer throws — returns safe defaults if used outside provider
+export function useAuthContext(): AuthContextType {
+  return useContext(AuthContext);
 }

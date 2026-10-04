@@ -1,367 +1,261 @@
 import {
-  View, Text, TextInput, Pressable, ScrollView,
-  Alert, ActivityIndicator, Modal
+  View, Text, TextInput, TouchableOpacity,
+  ScrollView, Alert, ActivityIndicator,
 } from "react-native";
 import { ScreenContainer } from "@/components/screen-container";
 import { useState } from "react";
 import { useAuthContext } from "@/lib/auth-context";
-import { createDocument, formatFileSize, hashPassword, awardCoins } from "@/lib/firestore-service";
-import { uploadToCloudinary } from "@/lib/cloudinary";
+import { uploadDocument, getUserProfile, updateUserCoins, addCoinTransaction } from "@/lib/firestore-service";
+import * as DocumentPicker from "expo-document-picker";
 import { useRouter } from "expo-router";
 
-const SUBJECTS = ["Physics", "Chemistry", "Mathematics", "Biology", "Computer Science", "English", "History", "Geography", "Economics", "Other"];
-
-let DocumentPicker: any = null;
-try { DocumentPicker = require("expo-document-picker"); } catch (_) {}
-
-const DEMO_FILES = [
-  { name: "physics_notes_ch1.pdf", size: 2048000, type: "application/pdf" },
-  { name: "organic_chemistry.pdf", size: 5120000, type: "application/pdf" },
-  { name: "calculus_problems.pdf", size: 3072000, type: "application/pdf" },
-  { name: "biology_diagrams.pdf", size: 4096000, type: "application/pdf" },
-  { name: "history_notes.docx", size: 1024000, type: "application/msword" },
-];
+const CLOUD_NAME    = "dgn71auou";
+const UPLOAD_PRESET = "studyhub_unsigned";
+const COIN_REWARD   = 3;
 
 export default function UploadScreen() {
   const { user } = useAuthContext();
-  const router = useRouter();
-  const [title, setTitle] = useState("");
+  const router   = useRouter();
+
+  const [title,       setTitle]       = useState("");
   const [description, setDescription] = useState("");
-  const [category, setCategory] = useState<"notes" | "books" | "papers">("notes");
-  const [subject, setSubject] = useState("Mathematics");
-  const [visibility, setVisibility] = useState<"public" | "private">("public");
-  const [isPasswordProtected, setIsPasswordProtected] = useState(false);
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState("");
-  const [selectedFile, setSelectedFile] = useState<{ name: string; size: number; uri?: string; type: string } | null>(null);
-  const [showSuccess, setShowSuccess] = useState(false);
-  const [showFilePicker, setShowFilePicker] = useState(false);
+  const [category,    setCategory]    = useState<"notes"|"books"|"papers">("notes");
+  const [subject,     setSubject]     = useState("");
+  const [visibility,  setVisibility]  = useState<"public"|"private">("public");
+  const [password,    setPassword]    = useState("");
+  const [showPwd,     setShowPwd]     = useState(false);
+  const [uploading,   setUploading]   = useState(false);
+  const [file,        setFile]        = useState<{ name:string; size:number; uri:string; mimeType?:string }|null>(null);
 
-  // Block guests from uploading
-  if (user?.isAnonymous) {
-    return (
-      <ScreenContainer style={{ backgroundColor: "#0f172a" }}>
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 20 }}>
-          <Text style={{ fontSize: 64 }}>🔒</Text>
-          <Text style={{ fontSize: 22, fontWeight: "800", color: "#f1f5f9", textAlign: "center" }}>Sign In to Upload</Text>
-          <Text style={{ fontSize: 15, color: "#64748b", textAlign: "center", lineHeight: 24 }}>
-            Only registered users can upload documents. Sign in with Google to share your study materials with the community.
-          </Text>
-          <Pressable
-            style={({ pressed }) => ({ backgroundColor: pressed ? "#4f46e5" : "#6366f1", borderRadius: 14, paddingVertical: 14, paddingHorizontal: 32 })}
-            onPress={() => router.replace("/login")}
-          >
-            <Text style={{ fontSize: 16, fontWeight: "700", color: "#fff" }}>Sign In with Google</Text>
-          </Pressable>
-          <Text style={{ fontSize: 12, color: "#334155", marginTop: 8 }}>Made with ❤️ by Aniket</Text>
-        </View>
-      </ScreenContainer>
-    );
-  }
-
-  const handlePickFile = async () => {
-    if (DocumentPicker) {
-      try {
-        const result = await DocumentPicker.getDocumentAsync({
-          type: ["application/pdf", "application/msword",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "image/*", "text/*"],
-          copyToCacheDirectory: true,
-        });
-        if (!result.canceled && result.assets?.length > 0) {
-          const file = result.assets[0];
-          setSelectedFile({ name: file.name, size: file.size || 0, uri: file.uri, type: file.mimeType || "application/pdf" });
-          if (!title.trim()) setTitle(file.name.replace(/\.[^/.]+$/, "").replace(/[-_]/g, " "));
-          return;
-        }
-      } catch (_) {}
-    }
-    setShowFilePicker(true);
+  const pickFile = async () => {
+    try {
+      const r = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf","application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document","image/*"],
+        copyToCacheDirectory: true,
+      });
+      if (!r.canceled && r.assets?.[0]) {
+        const a = r.assets[0];
+        setFile({ name:a.name, size:a.size??0, uri:a.uri, mimeType:a.mimeType });
+      }
+    } catch { Alert.alert("Error","Failed to pick file"); }
   };
 
   const handleUpload = async () => {
-    if (!title.trim()) { Alert.alert("Missing Info", "Please enter a title."); return; }
-    if (!selectedFile) { Alert.alert("No File", "Please select a file first."); return; }
-    if (!user) return;
-    if (isPasswordProtected && password.trim().length < 4) {
-      Alert.alert("Weak Password", "Password must be at least 4 characters."); return;
+    if (!title.trim())  { Alert.alert("Error","Please enter a title"); return; }
+    if (!file)          { Alert.alert("Error","Please select a file"); return; }
+    if (!user)          { Alert.alert("Error","You must be logged in"); return; }
+    if (visibility === "private" && password.trim().length < 4) {
+      Alert.alert("Error","Private password must be at least 4 characters"); return;
     }
 
-    setIsUploading(true);
-    setUploadProgress("Preparing upload...");
+    setUploading(true);
     try {
-      let fileUrl = "";
-      if (selectedFile.uri) {
-        setUploadProgress("Uploading to Cloudinary...");
-        const result = await uploadToCloudinary(selectedFile.uri, selectedFile.name, selectedFile.type);
-        fileUrl = result.url;
-      } else {
-        fileUrl = `https://res.cloudinary.com/dgn71auou/raw/upload/studyhub_documents/${selectedFile.name}`;
-      }
+      // 1. Upload to Cloudinary
+      const form = new FormData();
+      form.append("file", { uri:file.uri, type:file.mimeType??"application/pdf", name:file.name } as any);
+      form.append("upload_preset", UPLOAD_PRESET);
+      form.append("folder", "studyhub_documents");
 
-      setUploadProgress("Securing & saving...");
-      // Hash password before storing — never store plain text
-      const passwordHash = isPasswordProtected ? await hashPassword(password.trim()) : undefined;
+      const res  = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/raw/upload`, { method:"POST", body:form });
+      if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e?.error?.message??"Upload failed"); }
+      const data = await res.json();
 
-      await createDocument({
-        title: title.trim(),
-        description: description.trim(),
+      // 2. Save to Firestore
+      await uploadDocument({
+        title:          title.trim(),
+        description:    description.trim(),
         category,
-        subject,
-        uploadedBy: user.uid,
-        uploadedByName: user.displayName || "Student",
-        fileUrl,
-        fileName: selectedFile.name,
-        fileSize: selectedFile.size,
+        subject:        subject.trim(),
+        uploadedBy:     user.uid,
+        uploadedByName: user.displayName || "Anonymous",
+        fileUrl:        data.secure_url,
+        fileName:       file.name,
+        fileSize:       file.size,
         visibility,
-        isPasswordProtected,
-        passwordHash,
-        rating: 0,
-        ratingCount: 0,
-        downloads: 0,
+        password:       visibility === "private" ? password.trim() : "",
+        rating:         0,
+        downloads:      0,
       });
 
-      // Award 3 coins for uploading
-      await awardCoins(user.uid, 3, "upload");
-      setShowSuccess(true);
-      setTitle(""); setDescription(""); setSelectedFile(null);
-      setPassword(""); setIsPasswordProtected(false);
-    } catch (err: any) {
-      Alert.alert("Upload Failed", err?.message || "Please try again.");
-    } finally {
-      setIsUploading(false);
-      setUploadProgress("");
-    }
+      // 3. Award coins (non-blocking)
+      getUserProfile(user.uid).then(p => {
+        const coins = ((p as any)?.coins ?? 0) + COIN_REWARD;
+        updateUserCoins(user.uid, coins);
+        addCoinTransaction(user.uid, { type:"earn", amount:COIN_REWARD, reason:"Document upload reward" });
+      }).catch(()=>{});
+
+      // 4. Reset form
+      setTitle(""); setDescription(""); setSubject(""); setFile(null);
+      setVisibility("public"); setPassword("");
+
+      Alert.alert(
+        "✅ Uploaded!",
+        `Document is live in the library.\n+${COIN_REWARD} coins earned 🪙`,
+        [
+          { text:"View Library", onPress:() => router.push("/(tabs)/library") },
+          { text:"Upload Another", style:"cancel" },
+        ]
+      );
+    } catch(e:any) {
+      Alert.alert("Upload Failed", e?.message ?? "Check your connection and try again.");
+    } finally { setUploading(false); }
   };
 
+  const fmtSize = (b:number) => b < 1048576 ? (b/1024).toFixed(1)+" KB" : (b/1048576).toFixed(2)+" MB";
+
   return (
-    <ScreenContainer style={{ backgroundColor: "#0f172a" }}>
-      <ScrollView showsVerticalScrollIndicator={false}>
-        <View style={{ padding: 20, gap: 22, paddingBottom: 40 }}>
-          <View>
-            <Text style={{ fontSize: 26, fontWeight: "800", color: "#f1f5f9" }}>Upload Content</Text>
-            <Text style={{ fontSize: 14, color: "#64748b", marginTop: 2 }}>Share your study materials with the community</Text>
-          </View>
+    <ScreenContainer>
+      <ScrollView contentContainerStyle={{ padding:16, paddingBottom:40 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
 
-          {/* File Picker */}
-          <Pressable
-            style={({ pressed }) => ({
-              backgroundColor: "#1e293b", borderRadius: 16,
-              borderWidth: 2, borderColor: selectedFile ? "#6366f1" : "#334155",
-              borderStyle: selectedFile ? "solid" : "dashed",
-              padding: 28, alignItems: "center", gap: 10, opacity: pressed ? 0.8 : 1,
-            })}
-            onPress={handlePickFile}
-            disabled={isUploading}
-          >
-            {selectedFile ? (
-              <>
-                <Text style={{ fontSize: 44 }}>{selectedFile.name.endsWith(".pdf") ? "📄" : "📝"}</Text>
-                <Text style={{ fontSize: 15, fontWeight: "700", color: "#f1f5f9", textAlign: "center" }}>{selectedFile.name}</Text>
-                <Text style={{ fontSize: 13, color: "#6366f1" }}>{formatFileSize(selectedFile.size)} • Tap to change</Text>
-              </>
-            ) : (
-              <>
-                <Text style={{ fontSize: 44 }}>📂</Text>
-                <Text style={{ fontSize: 16, fontWeight: "700", color: "#f1f5f9" }}>Select File</Text>
-                <Text style={{ fontSize: 13, color: "#64748b" }}>PDF, Word, images and more</Text>
-              </>
-            )}
-          </Pressable>
-
-          {/* Title */}
-          <View style={{ gap: 8 }}>
-            <Text style={{ fontSize: 14, fontWeight: "600", color: "#94a3b8" }}>Title *</Text>
-            <TextInput
-              style={{ backgroundColor: "#1e293b", borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, color: "#f1f5f9", fontSize: 15, borderWidth: 1, borderColor: "#334155" }}
-              placeholder="Enter a descriptive title"
-              placeholderTextColor="#475569"
-              value={title}
-              onChangeText={setTitle}
-              editable={!isUploading}
-            />
-          </View>
-
-          {/* Description */}
-          <View style={{ gap: 8 }}>
-            <Text style={{ fontSize: 14, fontWeight: "600", color: "#94a3b8" }}>Description</Text>
-            <TextInput
-              style={{ backgroundColor: "#1e293b", borderRadius: 12, paddingHorizontal: 16, paddingVertical: 14, color: "#f1f5f9", fontSize: 15, height: 90, borderWidth: 1, borderColor: "#334155" }}
-              placeholder="Topics covered, chapter, exam year..."
-              placeholderTextColor="#475569"
-              value={description}
-              onChangeText={setDescription}
-              multiline
-              textAlignVertical="top"
-              editable={!isUploading}
-            />
-          </View>
-
-          {/* Category */}
-          <View style={{ gap: 10 }}>
-            <Text style={{ fontSize: 14, fontWeight: "600", color: "#94a3b8" }}>Category</Text>
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              {([{ key: "notes", label: "📝 Notes" }, { key: "books", label: "📗 Books" }, { key: "papers", label: "📄 Papers" }] as const).map((cat) => (
-                <Pressable
-                  key={cat.key}
-                  style={{ flex: 1, paddingVertical: 12, borderRadius: 12, alignItems: "center", backgroundColor: category === cat.key ? "#6366f1" : "#1e293b", borderWidth: 1, borderColor: category === cat.key ? "#6366f1" : "#334155" }}
-                  onPress={() => setCategory(cat.key)}
-                  disabled={isUploading}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: "700", color: category === cat.key ? "#fff" : "#64748b" }}>{cat.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-
-          {/* Subject */}
-          <View style={{ gap: 10 }}>
-            <Text style={{ fontSize: 14, fontWeight: "600", color: "#94a3b8" }}>Subject</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                {SUBJECTS.map((s) => (
-                  <Pressable
-                    key={s}
-                    style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: subject === s ? "#6366f1" : "#1e293b", borderWidth: 1, borderColor: subject === s ? "#6366f1" : "#334155" }}
-                    onPress={() => setSubject(s)}
-                    disabled={isUploading}
-                  >
-                    <Text style={{ fontSize: 13, fontWeight: "600", color: subject === s ? "#fff" : "#64748b" }}>{s}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </ScrollView>
-          </View>
-
-          {/* Visibility */}
-          <View style={{ gap: 10 }}>
-            <Text style={{ fontSize: 14, fontWeight: "600", color: "#94a3b8" }}>Visibility</Text>
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              {([
-                { key: "public", label: "🌐 Public", desc: "Anyone can find it" },
-                { key: "private", label: "🔒 Private", desc: "Only visible to you" }
-              ] as const).map((vis) => (
-                <Pressable
-                  key={vis.key}
-                  style={{ flex: 1, paddingVertical: 12, paddingHorizontal: 10, borderRadius: 12, backgroundColor: visibility === vis.key ? "#6366f122" : "#1e293b", borderWidth: 1.5, borderColor: visibility === vis.key ? "#6366f1" : "#334155", gap: 2 }}
-                  onPress={() => setVisibility(vis.key)}
-                  disabled={isUploading}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: "700", color: visibility === vis.key ? "#6366f1" : "#64748b", textAlign: "center" }}>{vis.label}</Text>
-                  <Text style={{ fontSize: 11, color: "#475569", textAlign: "center" }}>{vis.desc}</Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-
-          {/* Password Protection */}
-          <View style={{ backgroundColor: "#1e293b", borderRadius: 16, padding: 16, gap: 14, borderWidth: 1, borderColor: isPasswordProtected ? "#f59e0b55" : "#334155" }}>
-            <Pressable
-              style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
-              onPress={() => { setIsPasswordProtected(!isPasswordProtected); setPassword(""); }}
-              disabled={isUploading}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <Text style={{ fontSize: 22 }}>🔐</Text>
-                <View>
-                  <Text style={{ fontSize: 15, fontWeight: "700", color: "#f1f5f9" }}>Password Protection</Text>
-                  <Text style={{ fontSize: 12, color: "#64748b", marginTop: 2 }}>Require password to download</Text>
-                </View>
-              </View>
-              <View style={{ width: 48, height: 28, borderRadius: 14, backgroundColor: isPasswordProtected ? "#f59e0b" : "#334155", justifyContent: "center", paddingHorizontal: 3 }}>
-                <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: "#fff", alignSelf: isPasswordProtected ? "flex-end" : "flex-start" }} />
-              </View>
-            </Pressable>
-            {isPasswordProtected && (
-              <View style={{ gap: 8 }}>
-                <Text style={{ fontSize: 13, color: "#94a3b8", fontWeight: "600" }}>Set Download Password</Text>
-                <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: "#0f172a", borderRadius: 12, borderWidth: 1, borderColor: "#f59e0b55", paddingHorizontal: 14 }}>
-                  <TextInput
-                    style={{ flex: 1, color: "#f1f5f9", paddingVertical: 12, fontSize: 15 }}
-                    placeholder="Enter password (min 4 chars)"
-                    placeholderTextColor="#475569"
-                    value={password}
-                    onChangeText={setPassword}
-                    secureTextEntry={!showPassword}
-                    editable={!isUploading}
-                  />
-                  <Pressable onPress={() => setShowPassword(!showPassword)}>
-                    <Text style={{ fontSize: 18 }}>{showPassword ? "🙈" : "👁️"}</Text>
-                  </Pressable>
-                </View>
-                <Text style={{ fontSize: 12, color: "#f59e0b" }}>🔒 Password is encrypted before storing</Text>
-              </View>
-            )}
-          </View>
-
-          {/* Upload Button */}
-          <Pressable
-            style={({ pressed }) => ({ backgroundColor: isUploading ? "#334155" : pressed ? "#4f46e5" : "#6366f1", borderRadius: 14, paddingVertical: 16, alignItems: "center" })}
-            onPress={handleUpload}
-            disabled={isUploading}
-          >
-            {isUploading ? (
-              <View style={{ alignItems: "center", gap: 8 }}>
-                <ActivityIndicator color="#fff" size="small" />
-                <Text style={{ fontSize: 13, color: "#c7d2fe" }}>{uploadProgress}</Text>
-              </View>
-            ) : (
-              <Text style={{ fontSize: 16, fontWeight: "700", color: "#fff" }}>⬆️  Upload Document</Text>
-            )}
-          </Pressable>
+        <View className="mb-6 mt-2">
+          <Text className="text-2xl font-bold text-foreground">Upload Content</Text>
+          <Text className="text-sm text-muted mt-1">Share your study materials with the community</Text>
         </View>
-      </ScrollView>
 
-      {/* File Picker Modal */}
-      <Modal visible={showFilePicker} transparent animationType="slide">
-        <View style={{ flex: 1, backgroundColor: "#00000099", justifyContent: "flex-end" }}>
-          <View style={{ backgroundColor: "#1e293b", borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24 }}>
-            <Text style={{ fontSize: 18, fontWeight: "800", color: "#f1f5f9", marginBottom: 4 }}>Select Demo File</Text>
-            <Text style={{ fontSize: 13, color: "#64748b", marginBottom: 20 }}>For testing purposes</Text>
-            {DEMO_FILES.map((file) => (
-              <Pressable
-                key={file.name}
-                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: "#334155", backgroundColor: pressed ? "#263548" : "transparent" })}
-                onPress={() => {
-                  setSelectedFile(file);
-                  if (!title.trim()) setTitle(file.name.replace(/\.[^/.]+$/, "").replace(/[-_]/g, " "));
-                  setShowFilePicker(false);
-                }}
-              >
-                <Text style={{ fontSize: 24 }}>{file.name.endsWith(".pdf") ? "📄" : "📝"}</Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 14, color: "#f1f5f9", fontWeight: "600" }}>{file.name}</Text>
-                  <Text style={{ fontSize: 12, color: "#64748b" }}>{formatFileSize(file.size)}</Text>
-                </View>
-              </Pressable>
+        {/* File picker */}
+        <TouchableOpacity
+          className={`rounded-2xl p-6 items-center justify-center mb-6 border-2 border-dashed ${file ? "border-primary bg-primary/5" : "border-border bg-surface"}`}
+          onPress={pickFile} disabled={uploading} activeOpacity={0.7}>
+          <Text className="text-4xl mb-3">{file ? "✅" : "📂"}</Text>
+          {file ? (
+            <>
+              <Text className="text-base font-bold text-foreground text-center" numberOfLines={2}>{file.name}</Text>
+              <Text className="text-sm text-muted mt-1">{fmtSize(file.size)}</Text>
+              <Text className="text-xs text-primary mt-2 font-semibold">Tap to change</Text>
+            </>
+          ) : (
+            <>
+              <Text className="text-base font-bold text-foreground">Tap to Select File</Text>
+              <Text className="text-sm text-muted mt-1">PDF, DOC, DOCX or images</Text>
+            </>
+          )}
+        </TouchableOpacity>
+
+        {/* Title */}
+        <View className="gap-2 mb-4">
+          <Text className="text-sm font-bold text-foreground">Title *</Text>
+          <TextInput className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
+            placeholder="Enter document title" placeholderTextColor="#9BA1A6" value={title} onChangeText={setTitle} editable={!uploading} />
+        </View>
+
+        {/* Description */}
+        <View className="gap-2 mb-4">
+          <Text className="text-sm font-bold text-foreground">Description</Text>
+          <TextInput className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
+            placeholder="Brief description..." placeholderTextColor="#9BA1A6" value={description} onChangeText={setDescription}
+            multiline style={{ minHeight:80, textAlignVertical:"top" }} editable={!uploading} />
+        </View>
+
+        {/* Subject */}
+        <View className="gap-2 mb-4">
+          <Text className="text-sm font-bold text-foreground">Subject</Text>
+          <TextInput className="bg-surface border border-border rounded-xl px-4 py-3 text-foreground"
+            placeholder="e.g. Physics, Chemistry" placeholderTextColor="#9BA1A6" value={subject} onChangeText={setSubject} editable={!uploading} />
+        </View>
+
+        {/* Category */}
+        <View className="gap-2 mb-4">
+          <Text className="text-sm font-bold text-foreground">Category *</Text>
+          <View className="flex-row gap-2">
+            {([{k:"notes",i:"📝",l:"Notes"},{k:"books",i:"📗",l:"Books"},{k:"papers",i:"📄",l:"Papers"}] as const).map(c => (
+              <TouchableOpacity key={c.k}
+                className={`flex-1 py-3 rounded-xl border items-center ${category===c.k ? "bg-primary border-primary" : "bg-surface border-border"}`}
+                onPress={() => setCategory(c.k)} disabled={uploading} activeOpacity={0.8}>
+                <Text className="text-lg">{c.i}</Text>
+                <Text className={`text-xs font-bold mt-1 ${category===c.k ? "text-background" : "text-muted"}`}>{c.l}</Text>
+              </TouchableOpacity>
             ))}
-            <Pressable style={{ marginTop: 16, paddingVertical: 14, alignItems: "center" }} onPress={() => setShowFilePicker(false)}>
-              <Text style={{ color: "#64748b", fontSize: 16, fontWeight: "600" }}>Cancel</Text>
-            </Pressable>
           </View>
         </View>
-      </Modal>
 
-      {/* Success Modal */}
-      <Modal visible={showSuccess} transparent animationType="fade">
-        <View style={{ flex: 1, backgroundColor: "#00000099", alignItems: "center", justifyContent: "center", padding: 32 }}>
-          <View style={{ backgroundColor: "#1e293b", borderRadius: 24, padding: 32, alignItems: "center", gap: 16, width: "100%" }}>
-            <Text style={{ fontSize: 60 }}>🎉</Text>
-            <Text style={{ fontSize: 22, fontWeight: "800", color: "#f1f5f9" }}>Uploaded!</Text>
-            <Text style={{ fontSize: 15, color: "#64748b", textAlign: "center" }}>
-              {isPasswordProtected ? "Your file is password-protected and live!" : "Your document is now live! You earned 3 🪙 coins!"}
-            </Text>
-            <Pressable
-              style={({ pressed }) => ({ backgroundColor: pressed ? "#4f46e5" : "#6366f1", borderRadius: 14, paddingVertical: 14, alignSelf: "stretch", alignItems: "center" })}
-              onPress={() => setShowSuccess(false)}
-            >
-              <Text style={{ fontSize: 16, fontWeight: "700", color: "#fff" }}>Done ✓</Text>
-            </Pressable>
+        {/* Visibility — two cards side by side */}
+        <View className="gap-2 mb-2">
+          <Text className="text-sm font-bold text-foreground">Visibility</Text>
+          <View className="flex-row gap-2">
+            <TouchableOpacity
+              onPress={() => { setVisibility("public"); setPassword(""); }}
+              disabled={uploading}
+              style={{
+                flex:1, paddingVertical:14, borderRadius:12, alignItems:"center",
+                borderWidth:2,
+                borderColor: visibility==="public" ? "#6366F1" : "#334155",
+                backgroundColor: visibility==="public" ? "#3730A3" : "#1E293B",
+              }}>
+              <Text style={{ fontSize:22 }}>🌐</Text>
+              <Text style={{ fontWeight:"700", marginTop:4, color: visibility==="public" ? "#FFF" : "#64748B" }}>Public</Text>
+              <Text style={{ fontSize:11, color: visibility==="public" ? "#A5B4FC" : "#475569", marginTop:2 }}>Anyone can download</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setVisibility("private")}
+              disabled={uploading}
+              style={{
+                flex:1, paddingVertical:14, borderRadius:12, alignItems:"center",
+                borderWidth:2,
+                borderColor: visibility==="private" ? "#F59E0B" : "#334155",
+                backgroundColor: visibility==="private" ? "#78350F" : "#1E293B",
+              }}>
+              <Text style={{ fontSize:22 }}>🔒</Text>
+              <Text style={{ fontWeight:"700", marginTop:4, color: visibility==="private" ? "#FFF" : "#64748B" }}>Private</Text>
+              <Text style={{ fontSize:11, color: visibility==="private" ? "#FDE68A" : "#475569", marginTop:2 }}>Password protected</Text>
+            </TouchableOpacity>
           </View>
         </View>
-      </Modal>
+
+        {/* Password field — only appears when Private is selected */}
+        {visibility === "private" && (
+          <View style={{ marginTop:12, marginBottom:4, backgroundColor:"#1E293B", borderRadius:16, padding:16, gap:10, borderWidth:1, borderColor:"#F59E0B44" }}>
+            <View>
+              <Text style={{ fontSize:14, fontWeight:"700", color:"#FDE68A" }}>🔒 Set Access Password</Text>
+              <Text style={{ fontSize:12, color:"#92400E", marginTop:4 }}>
+                Users must enter this password to download the document.
+              </Text>
+            </View>
+            <View style={{ flexDirection:"row", alignItems:"center", backgroundColor:"#0F172A", borderRadius:12, paddingHorizontal:14, borderWidth:1, borderColor: password.length>0 && password.length<4 ? "#EF4444" : "#334155" }}>
+              <TextInput
+                style={{ flex:1, paddingVertical:13, color:"#FFF", fontSize:16 }}
+                placeholder="Minimum 4 characters..."
+                placeholderTextColor="#475569"
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={!showPwd}
+                autoCapitalize="none"
+                editable={!uploading}
+              />
+              <TouchableOpacity onPress={() => setShowPwd(s=>!s)} hitSlop={{ top:8, bottom:8, left:8, right:8 }}>
+                <Text style={{ fontSize:20, paddingLeft:8 }}>{showPwd ? "🙈" : "👁️"}</Text>
+              </TouchableOpacity>
+            </View>
+            {password.length > 0 && password.length < 4 && (
+              <Text style={{ fontSize:12, color:"#EF4444" }}>Password must be at least 4 characters</Text>
+            )}
+            {password.length >= 4 && (
+              <Text style={{ fontSize:12, color:"#86EFAC" }}>✓ Password set</Text>
+            )}
+          </View>
+        )}
+
+        <View style={{ height:20 }} />
+
+        {/* Upload button */}
+        <TouchableOpacity
+          className={`py-4 rounded-2xl items-center ${uploading ? "bg-muted" : "bg-primary"}`}
+          onPress={handleUpload} disabled={uploading} activeOpacity={0.85}>
+          {uploading
+            ? <View className="flex-row items-center gap-3"><ActivityIndicator color="#fff" size="small" /><Text className="text-base font-bold text-background">Uploading...</Text></View>
+            : <Text className="text-base font-bold text-background">⬆️  Upload Document</Text>
+          }
+        </TouchableOpacity>
+
+        <View className="bg-warning/10 border border-warning/20 rounded-xl p-4 mt-4">
+          <Text className="text-sm text-foreground">
+            <Text className="font-bold">🪙 Earn coins! </Text>
+            You get +{COIN_REWARD} coins for every document you upload.
+          </Text>
+        </View>
+
+      </ScrollView>
     </ScreenContainer>
   );
 }

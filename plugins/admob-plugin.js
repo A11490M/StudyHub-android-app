@@ -1,26 +1,29 @@
 const { withAndroidManifest } = require("@expo/config-plugins");
 
-// Manually inject AdMob App ID into AndroidManifest.xml
-// This replaces the broken react-native-google-mobile-ads config plugin
+// Injects AdMob App ID and adds tools:replace to resolve duplicate conflict
+// with react-native-google-mobile-ads which also injects this value
 const withAdMob = (config) => {
   return withAndroidManifest(config, (config) => {
     const manifest = config.modResults;
     const application = manifest.manifest.application[0];
 
-    if (!application["meta-data"]) {
-      application["meta-data"] = [];
-    }
+    // Ensure tools namespace is declared on manifest root
+    if (!manifest.manifest.$) manifest.manifest.$ = {};
+    manifest.manifest.$["xmlns:tools"] = "http://schemas.android.com/tools";
 
-    // Remove existing AdMob meta-data if present
+    if (!application["meta-data"]) application["meta-data"] = [];
+
+    // Remove any existing AdMob meta-data entries
     application["meta-data"] = application["meta-data"].filter(
       (item) => item.$?.["android:name"] !== "com.google.android.gms.ads.APPLICATION_ID"
     );
 
-    // Add AdMob App ID
+    // Add AdMob App ID with tools:replace to override the empty value from the package
     application["meta-data"].push({
       $: {
         "android:name": "com.google.android.gms.ads.APPLICATION_ID",
         "android:value": "ca-app-pub-4789404978855999~2610936876",
+        "tools:replace": "android:value",
       },
     });
 
