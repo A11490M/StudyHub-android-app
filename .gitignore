@@ -1,0 +1,35 @@
+# ── Secrets — NEVER commit these ──────────────────────────────────────────────
+
+# Keystore files
+*.jks
+*.keystore
+!android/app/debug.keystore
+
+# Gradle signing config
+android/gradle.properties
+
+# Environment files
+.env
+.env.local
+.env.production
+.env.staging
+
+# Firebase Admin SDK (server-side only — never in mobile app)
+*-adminsdk-*.json
+firebase-admin*.json
+serviceAccount*.json
+
+# ── Standard ignores ──────────────────────────────────────────────────────────
+node_modules/
+.expo/
+dist/
+android/build/
+android/app/build/
+android/app/.cxx/
+ios/build/
+*.orig.*
+web-build/
+
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
